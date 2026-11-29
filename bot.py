@@ -61,6 +61,10 @@ ROULETTE_MIN_BET = 10
 ROULETTE_MAX_BET = 500
 COINFLIP_MAX_BET = 500
 
+# --- Solo voice config ---
+SOLO_VOICE_MULTIPLIER = 0.75
+SOLO_VOICE_DAILY_CAP = 45    # 2h max solo = 60 ticks × 0.75
+
 # --- Text coins config ---
 TEXT_COIN_PAYOUT = 2          # Flamtons par message éligible
 TEXT_COIN_GAP = 180           # Secondes minimum entre 2 gains par message
@@ -183,6 +187,14 @@ def init_db():
     """)
     c.execute("""
         CREATE TABLE IF NOT EXISTS coin_text_daily (
+            discord_id INTEGER NOT NULL,
+            date TEXT NOT NULL,
+            earned INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (discord_id, date)
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS solo_voice_daily (
             discord_id INTEGER NOT NULL,
             date TEXT NOT NULL,
             earned INTEGER NOT NULL DEFAULT 0,
@@ -536,7 +548,7 @@ def get_voice_multiplier(channel) -> float:
         active_members.append(m)
     count = len(active_members)
     if count < 2:
-        return 0
+        return SOLO_VOICE_MULTIPLIER if count == 1 else 0
     if count >= 5:
         return 2.0
     if count >= 3:
@@ -650,6 +662,7 @@ def _get_channels_info():
                 f"🎰 `!slots <mise>` — Machine à sous ({SLOTS_MIN_BET}-{SLOTS_MAX_BET} {FLAMTON})\n"
                 f"{FLAMTON} `!coinflip @joueur <mise>` — Pile ou face PvP (10-{COINFLIP_MAX_BET} {FLAMTON})\n"
                 f"🎡 `!roulette <mise> <choix>` — Roulette multi-mise ({ROULETTE_MIN_BET}-{ROULETTE_MAX_BET} {FLAMTON})\n"
+                f"💥 **All-in** : remplace la mise par `all` pour tout miser !\n"
                 f"💰 `!solde` — Voir ton solde\n"
                 f"🏆 `!classement-coins` — Top 15 des fortunes\n\n"
                 f"🚫 Toute tentative de génération abusive de {FLAMTON} (AFK, exploit, multicompte...) sera sanctionnée."
@@ -667,29 +680,6 @@ def _get_channels_info():
                 f"🚫 Toute tentative de génération abusive de {FLAMTON} (AFK, exploit, multicompte...) sera sanctionnée."
             ),
             "color": discord.Color.purple(),
-        },
-        FUN_CHANNEL_ID: {
-            "title": "🎉 Salon Fun — Roast & Compliment",
-            "desc": (
-                "**Ce qui se passe ici :**\n"
-                "🔥 **Roast du jour** — Tous les jours à **12h**, un membre aléatoire se fait vanner par le bot\n"
-                "💖 **Compliment du jour** — Tous les jours à **18h**, un membre reçoit un compliment\n"
-                "C'est 100% automatique et gratuit. Prépare-toi 😈\n\n"
-                f"🚫 Toute tentative de génération abusive de {FLAMTON} (AFK, exploit, multicompte...) sera sanctionnée."
-            ),
-            "color": discord.Color.orange(),
-        },
-        ENTRAIDE_CHANNEL_ID: {
-            "title": "🤝 Entraide Guilde",
-            "desc": (
-                "**Besoin d'aide ? Crée un ticket :**\n"
-                "`!entraide <ta demande>`\n\n"
-                "**Exemple :** `!entraide Besoin d'aide pour Nidas, lvl 180 enu`\n\n"
-                "Le bot crée un ticket privé. Un membre réagit ✅ sur l'annonce pour te rejoindre.\n"
-                "Le créateur, le helper ou un admin peut fermer avec `!fermer`.\n\n"
-                f"🚫 Toute tentative de génération abusive de {FLAMTON} (AFK, exploit, faux tickets, multicompte...) sera sanctionnée."
-            ),
-            "color": discord.Color.teal(),
         },
     }
 
@@ -955,6 +945,29 @@ def _add_text_daily(discord_id: int, amount: int):
     conn.close()
 
 
+def _get_solo_daily(discord_id: int) -> int:
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+    c.execute("SELECT earned FROM solo_voice_daily WHERE discord_id = ? AND date = ?", (discord_id, today))
+    row = c.fetchone()
+    conn.close()
+    return row[0] if row else 0
+
+
+def _add_solo_daily(discord_id: int, amount: int):
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+    c.execute(
+        "INSERT INTO solo_voice_daily (discord_id, date, earned) VALUES (?, ?, ?) "
+        "ON CONFLICT(discord_id, date) DO UPDATE SET earned = earned + ?",
+        (discord_id, today, amount, amount)
+    )
+    conn.commit()
+    conn.close()
+
+
 # --- Vocal coin tracking ---
 @bot.event
 async def on_voice_state_update(member, before, after):
@@ -1034,18 +1047,36 @@ async def vocal_coin_tick():
         if multiplier <= 0:
             continue
 
+        is_solo = (multiplier == SOLO_VOICE_MULTIPLIER)
+
+        if is_solo:
+            solo_daily = _get_solo_daily(user_id)
+            if solo_daily >= SOLO_VOICE_DAILY_CAP:
+                continue
+
         # Vérifier le cap journalier
         daily = get_daily_earned(user_id)
         if daily >= DAILY_CAP:
             continue
 
-        coins = int(COIN_PER_TICK * multiplier)
+        raw = COIN_PER_TICK * multiplier
+        session.setdefault("coin_remainder", 0.0)
+        session["coin_remainder"] += raw
+        coins = int(session["coin_remainder"])
+        if coins <= 0:
+            continue
+        session["coin_remainder"] -= coins
+
         remaining = DAILY_CAP - daily
         coins = min(coins, remaining)
+        if is_solo:
+            coins = min(coins, SOLO_VOICE_DAILY_CAP - solo_daily)
 
         if coins > 0:
             add_coins(user_id, coins)
             add_daily_earned(user_id, coins)
+            if is_solo:
+                _add_solo_daily(user_id, coins)
 
     for uid in to_remove:
         del voice_sessions[uid]
@@ -1730,15 +1761,19 @@ async def solde(ctx: commands.Context):
         ch = bot.get_channel(session["channel_id"])
         mult = get_voice_multiplier(ch) if ch else 0
         if mult <= 0:
-            status = "🟡 En vocal (seul — pas de gain)"
+            status = "🟡 En vocal (pas de gain)"
+        elif mult == SOLO_VOICE_MULTIPLIER:
+            status = f"🟠 En vocal (solo x{mult})"
         else:
             status = f"🟢 En vocal (actif x{mult})"
     text_daily = _get_text_daily(ctx.author.id)
+    solo_daily = _get_solo_daily(ctx.author.id)
     embed = discord.Embed(title=f"💰 Solde de {ctx.author.display_name}", color=discord.Color.gold())
     embed.add_field(name="Flamtons", value=f"**{balance}** {FLAMTON}", inline=True)
     embed.add_field(name="Gagné aujourd'hui", value=f"{daily}/{DAILY_CAP} {FLAMTON}", inline=True)
     embed.add_field(name="Statut vocal", value=status, inline=True)
     embed.add_field(name="Dont écrit", value=f"✍️ {text_daily}/{TEXT_DAILY_CAP} {FLAMTON}", inline=True)
+    embed.add_field(name="Dont solo", value=f"🎧 {solo_daily}/{SOLO_VOICE_DAILY_CAP} {FLAMTON}", inline=True)
     await ctx.reply(embed=embed)
 
 
@@ -1767,17 +1802,29 @@ async def classement_coins(ctx: commands.Context):
 
 @bot.command(name="slots")
 @commands.cooldown(1, 3, commands.BucketType.user)
-async def slots(ctx: commands.Context, mise: int = 0):
-    """!slots <mise> — Machine à sous."""
+async def slots(ctx: commands.Context, mise_str: str = "0"):
+    """!slots <mise> — Machine à sous. 'all' pour tout miser."""
     if CASINO_CHANNEL_ID and ctx.channel.id != CASINO_CHANNEL_ID:
         return
-    if not mise:
-        await ctx.reply(f"❌ Usage : `!slots <mise>` (min {SLOTS_MIN_BET}, max {SLOTS_MAX_BET})")
-        return
-    if mise < SLOTS_MIN_BET or mise > SLOTS_MAX_BET:
-        await ctx.reply(f"❌ Mise entre **{SLOTS_MIN_BET}** et **{SLOTS_MAX_BET}** {FLAMTON}")
-        return
     balance = get_balance(ctx.author.id)
+    if mise_str.lower() in ("all", "max", "allin", "tout"):
+        mise = balance
+    else:
+        try:
+            mise = int(mise_str)
+        except ValueError:
+            await ctx.reply(f"❌ Usage : `!slots <mise>` ou `!slots all`")
+            return
+    if not mise:
+        await ctx.reply(f"❌ Usage : `!slots <mise>` (min {SLOTS_MIN_BET}, max {SLOTS_MAX_BET}) ou `!slots all`")
+        return
+    is_allin = mise_str.lower() in ("all", "max", "allin", "tout")
+    if not is_allin and (mise < SLOTS_MIN_BET or mise > SLOTS_MAX_BET):
+        await ctx.reply(f"❌ Mise entre **{SLOTS_MIN_BET}** et **{SLOTS_MAX_BET}** {FLAMTON} (ou `!slots all`)")
+        return
+    if mise < SLOTS_MIN_BET:
+        await ctx.reply(f"❌ Solde insuffisant pour miser (min {SLOTS_MIN_BET} {FLAMTON})")
+        return
     if balance < mise:
         await ctx.reply(f"❌ Solde insuffisant. Tu as **{balance}** {FLAMTON}")
         return
@@ -1834,12 +1881,27 @@ async def slots(ctx: commands.Context, mise: int = 0):
 
 @bot.command(name="coinflip")
 @commands.cooldown(1, 5, commands.BucketType.user)
-async def coinflip(ctx: commands.Context, target: discord.Member = None, mise: int = 0):
-    """!coinflip @joueur <mise> — Pile ou face PvP."""
+async def coinflip(ctx: commands.Context, target: discord.Member = None, *, mise_str: str = "0"):
+    """!coinflip @joueur <mise> — Pile ou face PvP. 'all' pour tout miser."""
     if CASINO_CHANNEL_ID and ctx.channel.id != CASINO_CHANNEL_ID:
         return
-    if not target or not mise:
-        await ctx.reply("❌ Usage : `!coinflip @joueur <mise>`")
+    if not target:
+        await ctx.reply("❌ Usage : `!coinflip @joueur <mise>` ou `!coinflip @joueur all`")
+        return
+    mise_str = mise_str.strip()
+    bal_author = get_balance(ctx.author.id)
+    if mise_str.lower() in ("all", "max", "allin", "tout"):
+        mise = bal_author
+        is_allin = True
+    else:
+        is_allin = False
+        try:
+            mise = int(mise_str)
+        except ValueError:
+            await ctx.reply("❌ Usage : `!coinflip @joueur <mise>` ou `!coinflip @joueur all`")
+            return
+    if not mise:
+        await ctx.reply("❌ Usage : `!coinflip @joueur <mise>` ou `!coinflip @joueur all`")
         return
     if target.id == ctx.author.id:
         await ctx.reply("❌ Tu ne peux pas jouer contre toi-même.")
@@ -1847,11 +1909,13 @@ async def coinflip(ctx: commands.Context, target: discord.Member = None, mise: i
     if target.bot:
         await ctx.reply("❌ Tu ne peux pas jouer contre un bot.")
         return
-    if mise < 10 or mise > COINFLIP_MAX_BET:
-        await ctx.reply(f"❌ Mise entre **10** et **{COINFLIP_MAX_BET}** {FLAMTON}")
+    if not is_allin and (mise < 10 or mise > COINFLIP_MAX_BET):
+        await ctx.reply(f"❌ Mise entre **10** et **{COINFLIP_MAX_BET}** {FLAMTON} (ou `all`)")
+        return
+    if mise < 10:
+        await ctx.reply(f"❌ Solde insuffisant pour miser (min 10 {FLAMTON})")
         return
 
-    bal_author = get_balance(ctx.author.id)
     bal_target = get_balance(target.id)
     if bal_author < mise:
         await ctx.reply(f"❌ Solde insuffisant. Tu as **{bal_author}** {FLAMTON}")
@@ -1965,14 +2029,24 @@ def _roulette_table(highlight=None):
 
 @bot.command(name="roulette")
 @commands.cooldown(1, 3, commands.BucketType.user)
-async def roulette(ctx: commands.Context, mise: int = 0, *, choix: str = ""):
-    """!roulette <mise> <choix> — Roulette de casino. Multi-mise possible."""
+async def roulette(ctx: commands.Context, mise_str: str = "", *, choix: str = ""):
+    """!roulette <mise> <choix> — Roulette de casino. 'all' pour tout miser."""
     if CASINO_CHANNEL_ID and ctx.channel.id != CASINO_CHANNEL_ID:
         return
+    balance = get_balance(ctx.author.id)
+    if mise_str.lower() in ("all", "max", "allin", "tout"):
+        mise = balance
+        is_allin = True
+    else:
+        is_allin = False
+        try:
+            mise = int(mise_str) if mise_str else 0
+        except ValueError:
+            mise = 0
     if not mise or not choix:
         history = _roulette_history_line()
         await ctx.reply(
-            f"❌ Usage : `!roulette <mise> <choix>` (multi-mise : sépare par virgule)\n\n"
+            f"❌ Usage : `!roulette <mise> <choix>` ou `!roulette all <choix>`\n\n"
             f"**Choix possibles :**\n"
             f"• Un numéro (0-36) → paye **x35**\n"
             f"• `rouge` ou `noir` → paye **x2**\n"
@@ -1980,12 +2054,15 @@ async def roulette(ctx: commands.Context, mise: int = 0, *, choix: str = ""):
             f"• `1-18` ou `19-36` → paye **x2**\n"
             f"• `douzaine1`, `douzaine2`, `douzaine3` → paye **x3**\n\n"
             f"**Multi-mise :** `!roulette 50 rouge, pair, 17`\n"
-            f"Mise : {ROULETTE_MIN_BET}-{ROULETTE_MAX_BET} {FLAMTON}\n\n"
+            f"Mise : {ROULETTE_MIN_BET}-{ROULETTE_MAX_BET} {FLAMTON} (ou `all`)\n\n"
             + (history if history else "")
         )
         return
-    if mise < ROULETTE_MIN_BET or mise > ROULETTE_MAX_BET:
-        await ctx.reply(f"❌ Mise entre **{ROULETTE_MIN_BET}** et **{ROULETTE_MAX_BET}** {FLAMTON}")
+    if not is_allin and (mise < ROULETTE_MIN_BET or mise > ROULETTE_MAX_BET):
+        await ctx.reply(f"❌ Mise entre **{ROULETTE_MIN_BET}** et **{ROULETTE_MAX_BET}** {FLAMTON} (ou `all`)")
+        return
+    if mise < ROULETTE_MIN_BET:
+        await ctx.reply(f"❌ Solde insuffisant pour miser (min {ROULETTE_MIN_BET} {FLAMTON})")
         return
 
     bet_parts = [b.strip() for b in choix.split(",") if b.strip()]
@@ -3013,15 +3090,22 @@ async def profil(ctx: commands.Context, target: discord.Member = None):
     else:
         ch = bot.get_channel(session["channel_id"])
         mult = get_voice_multiplier(ch) if ch else 0
-        vocal_status = f"🟢 Actif x{mult}" if mult > 0 else "🟡 Seul (pas de gain)"
+        if mult == SOLO_VOICE_MULTIPLIER:
+            vocal_status = f"🟠 Solo x{mult}"
+        elif mult > 0:
+            vocal_status = f"🟢 Actif x{mult}"
+        else:
+            vocal_status = "🟡 Pas de gain"
 
     text_daily = _get_text_daily(target.id)
+    solo_daily = _get_solo_daily(target.id)
     embed = discord.Embed(title=f"👤 Profil de {target.display_name}", color=discord.Color.dark_gold())
     embed.set_thumbnail(url=target.display_avatar.url)
     embed.add_field(name="Titre", value=title_str, inline=False)
     embed.add_field(name="💰 Flamtons", value=f"**{balance}** {FLAMTON}", inline=True)
     embed.add_field(name="Gagné aujourd'hui", value=f"{daily}/{DAILY_CAP} {FLAMTON}", inline=True)
     embed.add_field(name="Dont écrit", value=f"✍️ {text_daily}/{TEXT_DAILY_CAP} {FLAMTON}", inline=True)
+    embed.add_field(name="Dont solo", value=f"🎧 {solo_daily}/{SOLO_VOICE_DAILY_CAP} {FLAMTON}", inline=True)
     embed.add_field(name="🎙️ Vocal", value=vocal_status, inline=True)
     winrate = f" ({victoires/total*100:.0f}%)" if total else ""
     embed.add_field(name="🎮 Runs", value=f"{victoires}/{total} victoires{winrate}", inline=True)
@@ -3070,6 +3154,7 @@ async def aide(ctx: commands.Context):
     embed.add_field(name="📅 Événements", value="`!event` — événements en cours\n`!inscrits` — liste des inscrits", inline=False)
     embed.add_field(name="💰 Flamtons", value=(
         f"🎙️ **Vocal** — 1 {FLAMTON}/2 min (x1.5 à 3-4, x2 à 5+)\n"
+        f"🎧 **Solo vocal** — 0.75 {FLAMTON}/2 min (cap {SOLO_VOICE_DAILY_CAP}/jour, ~2h)\n"
         f"✍️ **Écrit** — 2 {FLAMTON}/msg (1 msg/3 min, cap {TEXT_DAILY_CAP}/jour)\n"
         f"🧢 Plafond global : {DAILY_CAP}/jour"
     ), inline=False)
@@ -3078,7 +3163,8 @@ async def aide(ctx: commands.Context):
         "`!classement-coins` — top 15 des fortunes\n"
         f"`!slots <mise>` — machine à sous ({SLOTS_MIN_BET}-{SLOTS_MAX_BET} {FLAMTON})\n"
         f"`!coinflip @joueur <mise>` — pile ou face PvP (10-{COINFLIP_MAX_BET} {FLAMTON})\n"
-        f"`!roulette <mise> <choix>` — roulette ({ROULETTE_MIN_BET}-{ROULETTE_MAX_BET} {FLAMTON})"
+        f"`!roulette <mise> <choix>` — roulette ({ROULETTE_MIN_BET}-{ROULETTE_MAX_BET} {FLAMTON})\n"
+        "💥 Remplace la mise par `all` pour **tout miser** !"
     ), inline=False)
     embed.add_field(name="🛒 Boutique", value=(
         "`!shop` — voir la boutique\n"
@@ -3181,6 +3267,7 @@ async def coins_admin(ctx: commands.Context, action: str = "", *, args: str = ""
         c.execute("UPDATE wallets SET balance = 0")
         c.execute("DELETE FROM coin_daily")
         c.execute("DELETE FROM coin_text_daily")
+        c.execute("DELETE FROM solo_voice_daily")
         conn.commit()
         conn.close()
         text_coin_sessions.clear()

@@ -745,6 +745,37 @@ async def before_channel_help_reminder():
     await bot.wait_until_ready()
 
 
+CLEANUP_DAYS = 7
+CLEANUP_CHANNEL_IDS = list(filter(None, {FUN_CHANNEL_ID, CASINO_CHANNEL_ID}))
+
+
+@tasks.loop(hours=12)
+async def cleanup_old_messages():
+    from datetime import timedelta
+    cutoff = discord.utils.utcnow() - timedelta(days=CLEANUP_DAYS)
+    guild = bot.guilds[0] if bot.guilds else None
+    if not guild:
+        return
+    for cid in CLEANUP_CHANNEL_IDS:
+        ch = guild.get_channel(cid)
+        if not ch:
+            continue
+        deleted = 0
+        async for msg in ch.history(limit=500, before=cutoff):
+            try:
+                await msg.delete()
+                deleted += 1
+            except (discord.NotFound, discord.Forbidden):
+                pass
+        if deleted:
+            print(f"[CLEANUP] {deleted} message(s) > {CLEANUP_DAYS}j supprimé(s) dans #{ch.name}")
+
+
+@cleanup_old_messages.before_loop
+async def before_cleanup_old_messages():
+    await bot.wait_until_ready()
+
+
 async def first_boot_intro():
     """Envoie un message d'intro dans chaque salon dédié — une seule fois, jamais après."""
     conn = sqlite3.connect("save.db")
@@ -826,6 +857,9 @@ async def on_ready():
         print("[COMPLIMENT] Compliment quotidien activé (18h).")
     if not channel_help_reminder.is_running():
         channel_help_reminder.start()
+    if CLEANUP_CHANNEL_IDS and not cleanup_old_messages.is_running():
+        cleanup_old_messages.start()
+        print(f"[CLEANUP] Nettoyage auto > {CLEANUP_DAYS}j activé pour {len(CLEANUP_CHANNEL_IDS)} salon(s).")
         print("[HELP-REMINDER] Rappels commandes toutes les 12h activé.")
     if not check_event_end_bonus.is_running():
         check_event_end_bonus.start()

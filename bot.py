@@ -1040,27 +1040,20 @@ async def on_thread_create(thread: discord.Thread):
         if GUILD_MEMBER_ROLE_ID:
             role_ping = f"\n\n<@&{GUILD_MEMBER_ROLE_ID}>"
 
+        desc_footer = (
+            f"**Réagis {RAID_REACTION} ci-dessous pour confirmer ta participation !**\n"
+            f"Les {FLAMTON} seront distribués automatiquement à la fermeture du post.\n\n"
+            f"📌 *Un admin doit fermer ce post une fois le raid terminé pour créditer les Flamtons.*"
+        )
         embed = discord.Embed(
             title=f"⚔️ {thread.name}",
-            description=(
-                f"{content_text}\n\n"
-                f"**Réagis {RAID_REACTION} ci-dessous pour confirmer ta participation !**\n"
-                f"Les {FLAMTON} seront distribués automatiquement à la fermeture du post."
-            ) if content_text else (
-                f"**Réagis {RAID_REACTION} ci-dessous pour confirmer ta participation !**\n"
-                f"Les {FLAMTON} seront distribués automatiquement à la fermeture du post."
-            ),
+            description=f"{content_text}\n\n{desc_footer}" if content_text else desc_footer,
             color=discord.Color.blue()
         )
         embed.set_footer(text=f"+{RAID_REWARD} Flamtons par participant")
         msg = await thread.send(content=role_ping if role_ping else None, embed=embed)
         await msg.add_reaction(RAID_REACTION)
 
-        if starter and content_text:
-            try:
-                await starter.edit(content="⚔️ *Voir le message du bot ci-dessous*")
-            except Exception:
-                pass
 
         conn = sqlite3.connect("save.db")
         c = conn.cursor()

@@ -96,14 +96,15 @@ EVENT_DIFFICULTY_MULTIPLIERS = {
 }
 
 # --- Changelog auto (mis à jour à chaque deploy) ---
-BOT_VERSION = "2.5"
+BOT_VERSION = "2.6"
 CHANGELOG_ENTRIES = [
+    "Nouveau système `!event` : création, participation avec screenshot + analyse IA, stats",
     "Fusion des salons Casino & Boutique en un seul canal",
     "Système de streak vocale (bonus aux paliers 3/7/14/30 jours, hors cap)",
     "Anniversaires de guilde automatiques (+Flamtons selon ancienneté)",
     "Résumé hebdomadaire chaque mardi à 8h30",
     "Nettoyage auto des messages > 7 jours (#roast-compliment, #casino)",
-    "Commande `!changelog` pour les officiers",
+    "Changelog automatique à chaque mise à jour",
     "Commande `!streak` pour voir sa progression",
     "Logs d'erreurs et de maintenance vers #admin-notif",
 ]
@@ -115,6 +116,9 @@ STREAK_TIERS = {3: 10, 7: 25, 14: 50, 30: 100}
 
 # --- Anniversary config ---
 ANNIVERSARY_REWARDS = {1: 100, 2: 200, 3: 300}
+
+# --- Event config ---
+EVENT_DEFAULT_REWARD = 50
 
 # --- Shop config ---
 SHOP_ROLES = {
@@ -267,6 +271,28 @@ def init_db():
         )
     """)
     c.execute("""
+        CREATE TABLE IF NOT EXISTS guild_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            date_start TEXT NOT NULL,
+            date_end TEXT,
+            description TEXT,
+            reward INTEGER NOT NULL DEFAULT 50,
+            status TEXT NOT NULL DEFAULT 'upcoming',
+            created_by INTEGER
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS event_participations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id INTEGER NOT NULL,
+            discord_id INTEGER NOT NULL,
+            timestamp TEXT NOT NULL,
+            image_url TEXT,
+            FOREIGN KEY (event_id) REFERENCES guild_events(id)
+        )
+    """)
+    c.execute("""
         CREATE TABLE IF NOT EXISTS vocal_daily_minutes (
             discord_id INTEGER NOT NULL,
             date TEXT NOT NULL,
@@ -407,6 +433,35 @@ def analyze_screenshot(image_bytes: bytes, media_type: str, event_type: str = "s
                     break  # modèle indispo, passer au suivant
                 raise
     raise last_error
+
+def _analyze_event_screenshot(image_bytes: bytes, media_type: str, event_name: str) -> str | None:
+    global _current_key_index
+    import google.generativeai as genai
+    import PIL.Image
+    import io
+
+    prompt = (
+        f"Ce screenshot provient d'un événement de guilde Dofus appelé \"{event_name}\". "
+        "Décris brièvement ce que tu vois en 1-2 phrases courtes en français. "
+        "Mentionne les éléments clés visibles (résultat, score, participants, contexte). "
+        "Si c'est un screenshot de jeu, décris la scène. Sois concis."
+    )
+    image = PIL.Image.open(io.BytesIO(image_bytes))
+    MODELS = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    for model_name in MODELS:
+        for attempt in range(len(GEMINI_API_KEYS)):
+            key_index = (_current_key_index + attempt) % len(GEMINI_API_KEYS)
+            try:
+                genai.configure(api_key=GEMINI_API_KEYS[key_index])
+                model = genai.GenerativeModel(model_name)
+                response = model.generate_content([prompt, image])
+                _current_key_index = key_index
+                return response.text.strip()[:300]
+            except Exception:
+                _current_key_index = (key_index + 1) % len(GEMINI_API_KEYS)
+                continue
+    return None
+
 
 # --- Check event dates ---
 def check_event_dates(event_type: str) -> str | None:
@@ -3849,7 +3904,12 @@ async def aide(ctx: commands.Context):
     embed.add_field(name="📸 Enregistrer une run", value="`!songe @joueurs` + screenshot\n`!bolgrot @joueurs` + screenshot", inline=False)
     embed.add_field(name="🏆 Classements", value="`!classement` — classement Songe\n`!classement bolgrot` — classement Bolgrot", inline=False)
     embed.add_field(name="📊 Stats", value="`!profil [@joueur]` — profil complet (solde + stats + bonus)\n`!stats @joueur` — stats d'un joueur\n`!historique @joueur` — historique des runs", inline=False)
-    embed.add_field(name="📅 Événements", value="`!event` — événements en cours\n`!inscrits` — liste des inscrits", inline=False)
+    embed.add_field(name="📅 Événements", value=(
+        "`!event` — événements en cours et à venir\n"
+        "`!event stats` — classement participations\n"
+        "`!event @joueurs` + screen — enregistrer une participation (admin)\n"
+        '`!event create "Nom" YYYY-MM-DD [reward]` — créer (admin)'
+    ), inline=False)
     embed.add_field(name="💰 Flamtons", value=(
         f"🎙️ **Vocal** — 1 {FLAMTON}/2 min (x1.5 à 3-4, x2 à 5+)\n"
         f"🎧 **Solo vocal** — 0.75 {FLAMTON}/2 min (cap {SOLO_VOICE_DAILY_CAP}/jour, ~2h)\n"
@@ -3895,6 +3955,273 @@ async def aide(ctx: commands.Context):
         f"(rôle {ADMIN_ROLE} requis)"
     ), inline=False)
 
+    await ctx.reply(embed=embed)
+
+
+@bot.command(name="event")
+async def event_cmd(ctx: commands.Context, *, args: str = ""):
+    """!event — Gestion des événements de guilde."""
+    # Parse sub-command
+    parts = args.strip().split(None, 1) if args.strip() else [""]
+    sub = parts[0].lower()
+    rest = parts[1] if len(parts) > 1 else ""
+
+    is_admin = any(role.name == ADMIN_ROLE for role in ctx.author.roles) or ctx.author.guild_permissions.administrator
+
+    # --- !event create "nom" YYYY-MM-DD [reward] [description] ---
+    if sub == "create":
+        if not is_admin:
+            await ctx.reply(f"❌ Réservé aux **{ADMIN_ROLE}** / administrateurs.")
+            return
+        import shlex
+        try:
+            tokens = shlex.split(rest)
+        except ValueError:
+            tokens = rest.split()
+        if len(tokens) < 2:
+            await ctx.reply('❌ Usage : `!event create "Nom" YYYY-MM-DD [reward] [description]`')
+            return
+        name = tokens[0]
+        date_str = tokens[1]
+        try:
+            datetime.strptime(date_str, "%Y-%m-%d")
+        except ValueError:
+            await ctx.reply("❌ Format de date invalide. Utilise `YYYY-MM-DD`.")
+            return
+        reward = EVENT_DEFAULT_REWARD
+        description = ""
+        if len(tokens) > 2 and tokens[2].isdigit():
+            reward = int(tokens[2])
+            description = " ".join(tokens[3:]) if len(tokens) > 3 else ""
+        else:
+            description = " ".join(tokens[2:]) if len(tokens) > 2 else ""
+
+        conn = sqlite3.connect("save.db")
+        c = conn.cursor()
+        c.execute(
+            "INSERT INTO guild_events (name, date_start, date_end, description, reward, status, created_by) "
+            "VALUES (?, ?, ?, ?, ?, 'upcoming', ?)",
+            (name, date_str, date_str, description, reward, ctx.author.id))
+        event_id = c.lastrowid
+        conn.commit()
+        conn.close()
+
+        embed = discord.Embed(
+            title=f"📅 Nouvel événement — {name}",
+            description=(
+                f"📆 **Date** : {date_str}\n"
+                f"🎁 **Récompense** : {reward} {FLAMTON} par participation\n"
+                + (f"📝 {description}\n" if description else "")
+                + f"\n*ID: #{event_id}*"
+            ),
+            color=discord.Color.green()
+        )
+        embed.set_footer(text=f"Créé par {ctx.author.display_name}")
+        await ctx.reply(embed=embed)
+
+        if DIVERS_CHANNEL_ID and ctx.channel.id != DIVERS_CHANNEL_ID:
+            ch = ctx.guild.get_channel(DIVERS_CHANNEL_ID)
+            if ch:
+                try:
+                    await ch.send(embed=embed)
+                except discord.Forbidden:
+                    pass
+        return
+
+    # --- !event close "nom" ou #id ---
+    if sub == "close":
+        if not is_admin:
+            await ctx.reply(f"❌ Réservé aux **{ADMIN_ROLE}** / administrateurs.")
+            return
+        if not rest:
+            await ctx.reply('❌ Usage : `!event close "Nom"` ou `!event close #id`')
+            return
+        conn = sqlite3.connect("save.db")
+        c = conn.cursor()
+        if rest.startswith("#") and rest[1:].isdigit():
+            c.execute("UPDATE guild_events SET status = 'closed' WHERE id = ? AND status != 'closed'", (int(rest[1:]),))
+        else:
+            c.execute("UPDATE guild_events SET status = 'closed' WHERE name = ? AND status != 'closed'", (rest.strip('"'),))
+        if c.rowcount:
+            conn.commit()
+            await ctx.reply(f"✅ Événement **{rest}** clôturé.")
+        else:
+            await ctx.reply("❌ Événement introuvable ou déjà clôturé.")
+        conn.close()
+        return
+
+    # --- !event stats [nom] ---
+    if sub == "stats":
+        conn = sqlite3.connect("save.db")
+        c = conn.cursor()
+        if rest:
+            event_name = rest.strip('"')
+            c.execute("SELECT id, name, reward FROM guild_events WHERE name = ?", (event_name,))
+            ev = c.fetchone()
+            if not ev:
+                await ctx.reply(f"❌ Événement **{event_name}** introuvable.")
+                conn.close()
+                return
+            c.execute(
+                "SELECT discord_id, COUNT(*) as nb FROM event_participations WHERE event_id = ? "
+                "GROUP BY discord_id ORDER BY nb DESC LIMIT 15", (ev[0],))
+            rows = c.fetchall()
+            conn.close()
+            if not rows:
+                await ctx.reply(f"Aucune participation enregistrée pour **{ev[1]}**.")
+                return
+            lines = []
+            for i, (uid, count) in enumerate(rows, 1):
+                member = ctx.guild.get_member(uid)
+                name = member.display_name if member else f"<@{uid}>"
+                lines.append(f"**{i}.** {name} — {count} participation{'s' if count > 1 else ''}")
+            embed = discord.Embed(
+                title=f"📊 Stats — {ev[1]}",
+                description="\n".join(lines),
+                color=discord.Color.blue()
+            )
+            await ctx.reply(embed=embed)
+        else:
+            c.execute(
+                "SELECT ep.discord_id, COUNT(*) as nb FROM event_participations ep "
+                "JOIN guild_events ge ON ge.id = ep.event_id "
+                "GROUP BY ep.discord_id ORDER BY nb DESC LIMIT 15")
+            rows = c.fetchall()
+            conn.close()
+            if not rows:
+                await ctx.reply("Aucune participation enregistrée.")
+                return
+            lines = []
+            for i, (uid, count) in enumerate(rows, 1):
+                member = ctx.guild.get_member(uid)
+                name = member.display_name if member else f"<@{uid}>"
+                lines.append(f"**{i}.** {name} — {count} participation{'s' if count > 1 else ''}")
+            embed = discord.Embed(
+                title="📊 Classement événements (toutes confondues)",
+                description="\n".join(lines),
+                color=discord.Color.blue()
+            )
+            await ctx.reply(embed=embed)
+        return
+
+    # --- !event @joueurs (+ screenshot) — log participation ---
+    mentioned = [m for m in ctx.message.mentions if not m.bot]
+    if mentioned:
+        if not is_admin:
+            await ctx.reply(f"❌ Réservé aux **{ADMIN_ROLE}** / administrateurs.")
+            return
+
+        conn = sqlite3.connect("save.db")
+        c = conn.cursor()
+        today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+        c.execute(
+            "SELECT id, name, reward FROM guild_events WHERE status != 'closed' "
+            "AND date_start <= ? ORDER BY date_start DESC", (today,))
+        active_events = c.fetchall()
+
+        if not active_events:
+            await ctx.reply("❌ Aucun événement actif. Crée-en un avec `!event create`.")
+            conn.close()
+            return
+
+        event = active_events[0]
+        if len(active_events) > 1:
+            names = ", ".join(f"**{e[1]}** (#{e[0]})" for e in active_events)
+            await ctx.reply(
+                f"⚠️ Plusieurs événements actifs : {names}\n"
+                f"Participation enregistrée sur le plus récent : **{event[1]}**")
+
+        image_url = None
+        ai_description = None
+        if ctx.message.attachments:
+            attachment = ctx.message.attachments[0]
+            if attachment.content_type and attachment.content_type.startswith("image/"):
+                image_url = attachment.url
+                msg = await ctx.reply("🔍 Analyse du screenshot en cours...")
+                try:
+                    image_bytes = await attachment.read()
+                    ai_description = await asyncio.to_thread(
+                        _analyze_event_screenshot, image_bytes, attachment.content_type, event[1])
+                except Exception as e:
+                    print(f"[EVENT] Erreur analyse screenshot : {e}")
+                    ai_description = None
+
+        now_str = datetime.now(TIMEZONE).isoformat()
+        for member in mentioned:
+            c.execute(
+                "INSERT INTO event_participations (event_id, discord_id, timestamp, image_url) "
+                "VALUES (?, ?, ?, ?)",
+                (event[0], member.id, now_str, image_url))
+            add_coins(member.id, event[2])
+
+        conn.commit()
+        conn.close()
+
+        names_str = ", ".join(m.mention for m in mentioned)
+        desc = f"**+{event[2]} {FLAMTON}** pour {len(mentioned)} participant{'s' if len(mentioned) > 1 else ''} !\n\n👥 {names_str}"
+        if ai_description:
+            desc += f"\n\n📸 *{ai_description}*"
+        embed = discord.Embed(
+            title=f"🎉 Participation — {event[1]}",
+            description=desc,
+            color=discord.Color.green()
+        )
+        if image_url:
+            embed.set_image(url=image_url)
+        embed.set_footer(text=f"Par {ctx.author.display_name} — Event #{event[0]}")
+        if 'msg' in locals():
+            await msg.edit(content=None, embed=embed)
+        else:
+            await ctx.reply(embed=embed)
+        return
+
+    # --- !event (sans argument) — liste ---
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+
+    c.execute("SELECT id, name, date_start, reward, description, status FROM guild_events WHERE status = 'upcoming' AND date_start > ? ORDER BY date_start ASC", (today,))
+    upcoming = c.fetchall()
+
+    c.execute("SELECT id, name, date_start, reward, description, status FROM guild_events WHERE status != 'closed' AND date_start <= ? ORDER BY date_start DESC", (today,))
+    active = c.fetchall()
+
+    week_ago = (datetime.now(TIMEZONE) - timedelta(days=7)).strftime("%Y-%m-%d")
+    c.execute("SELECT id, name, date_start, reward FROM guild_events WHERE status = 'closed' AND date_start >= ? ORDER BY date_start DESC LIMIT 5", (week_ago,))
+    recent_closed = c.fetchall()
+
+    conn.close()
+
+    if not upcoming and not active and not recent_closed:
+        await ctx.reply("📅 Aucun événement prévu. Un admin peut en créer avec `!event create`.")
+        return
+
+    embed = discord.Embed(title="📅 Événements Pyrosonge", color=discord.Color.purple())
+
+    if active:
+        lines = []
+        for ev in active:
+            c2 = sqlite3.connect("save.db").cursor()
+            c2.execute("SELECT COUNT(DISTINCT discord_id) FROM event_participations WHERE event_id = ?", (ev[0],))
+            nb = c2.fetchone()[0]
+            lines.append(f"🟢 **{ev[1]}** — {ev[3]} {FLAMTON}/participation — {nb} participant{'s' if nb > 1 else ''}")
+        embed.add_field(name="🟢 En cours", value="\n".join(lines), inline=False)
+
+    if upcoming:
+        lines = []
+        for ev in upcoming:
+            d = datetime.strptime(ev[2], "%Y-%m-%d")
+            delta = (d - datetime.strptime(today, "%Y-%m-%d")).days
+            lines.append(f"📆 **{ev[1]}** — dans {delta}j ({d.strftime('%d/%m')}) — {ev[3]} {FLAMTON}")
+        embed.add_field(name="📆 À venir", value="\n".join(lines), inline=False)
+
+    if recent_closed:
+        lines = []
+        for ev in recent_closed:
+            lines.append(f"✅ **{ev[1]}** — terminé le {ev[2]}")
+        embed.add_field(name="📜 Terminés récemment", value="\n".join(lines), inline=False)
+
+    embed.set_footer(text="!event stats — classement | !event create — créer (admin)")
     await ctx.reply(embed=embed)
 
 

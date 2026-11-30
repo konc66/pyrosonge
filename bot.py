@@ -80,9 +80,11 @@ ENTRAIDE_MAX = 200
 ENTRAIDE_THRESHOLD = 200
 
 # --- Raid & Event rewards ---
-RAID_REWARD = 15
+RAID_REWARD = 100
+RAID_DAILY_LIMIT = 1
 EVENT_BASE_PARTICIPATION = 15
 EVENT_VICTORY_BONUS = 20
+EVENT_END_BONUS = 200
 EVENT_DIFFICULTY_MULTIPLIERS = {
     "paradoxe iii": 1.0,
     "paradoxe iv": 1.25,
@@ -199,6 +201,14 @@ def init_db():
             discord_id INTEGER NOT NULL,
             date TEXT NOT NULL,
             earned INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (discord_id, date)
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS raid_daily (
+            discord_id INTEGER NOT NULL,
+            date TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (discord_id, date)
         )
     """)
@@ -810,6 +820,9 @@ async def on_ready():
     if not channel_help_reminder.is_running():
         channel_help_reminder.start()
         print("[HELP-REMINDER] Rappels commandes toutes les 12h activé.")
+    if not check_event_end_bonus.is_running():
+        check_event_end_bonus.start()
+        print("[EVENT-BONUS] Vérification fin d'event activée (00h05).")
     try:
         synced = await bot.tree.sync()
         print(f"{len(synced)} commandes slash synchronisées")
@@ -969,6 +982,29 @@ def _add_solo_daily(discord_id: int, amount: int):
     conn.close()
 
 
+def _get_raid_daily_count(discord_id: int) -> int:
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+    c.execute("SELECT count FROM raid_daily WHERE discord_id = ? AND date = ?", (discord_id, today))
+    row = c.fetchone()
+    conn.close()
+    return row[0] if row else 0
+
+
+def _add_raid_daily(discord_id: int):
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+    c.execute(
+        "INSERT INTO raid_daily (discord_id, date, count) VALUES (?, ?, 1) "
+        "ON CONFLICT(discord_id, date) DO UPDATE SET count = count + 1",
+        (discord_id, today)
+    )
+    conn.commit()
+    conn.close()
+
+
 # --- Vocal coin tracking ---
 @bot.event
 async def on_voice_state_update(member, before, after):
@@ -1102,19 +1138,33 @@ async def on_thread_update(before: discord.Thread, after: discord.Thread):
             print(f"[RAID] Post archivé {after.name} — aucun participant.")
             return
 
+        rewarded = []
+        skipped = []
         for user in participants:
-            add_coins(user.id, RAID_REWARD)
+            if _get_raid_daily_count(user.id) >= RAID_DAILY_LIMIT:
+                skipped.append(user)
+            else:
+                add_coins(user.id, RAID_REWARD)
+                _add_raid_daily(user.id)
+                rewarded.append(user)
 
-        names = ", ".join(u.mention for u in participants)
+        desc_parts = []
+        if rewarded:
+            names = ", ".join(u.mention for u in rewarded)
+            desc_parts.append(
+                f"**+{RAID_REWARD} {FLAMTON}** distribués à **{len(rewarded)}** participant{'s' if len(rewarded) > 1 else ''} !\n\n"
+                f"👥 {names}"
+            )
+        if skipped:
+            skip_names = ", ".join(u.mention for u in skipped)
+            desc_parts.append(f"\n⚠️ Déjà récompensé aujourd'hui : {skip_names}")
+
         embed = discord.Embed(
             title=f"⚔️ Raid terminé — {after.name}",
-            description=(
-                f"**+{RAID_REWARD} {FLAMTON}** distribués à **{len(participants)}** participant{'s' if len(participants) > 1 else ''} !\n\n"
-                f"👥 {names}"
-            ),
+            description="\n".join(desc_parts) if desc_parts else "Aucun participant éligible.",
             color=discord.Color.blue()
         )
-        embed.set_footer(text="Pyrosonge — Récompense raid automatique")
+        embed.set_footer(text=f"Pyrosonge — Récompense raid automatique (max {RAID_DAILY_LIMIT}/jour)")
 
         if SHOP_CHANNEL_ID:
             shop = bot.get_channel(SHOP_CHANNEL_ID)
@@ -3155,6 +3205,83 @@ async def before_daily_compliment():
     await asyncio.sleep(wait_seconds)
 
 
+@tasks.loop(hours=24)
+async def check_event_end_bonus():
+    """Vérifie si un event vient de se terminer et distribue le bonus de fin à tous les participants."""
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    yesterday = (datetime.now(TIMEZONE) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    for event_key, event in EVENTS.items():
+        end_date = event.get("end", "2099-01-01")
+        if end_date not in (today, yesterday):
+            continue
+
+        conn = sqlite3.connect("save.db")
+        c = conn.cursor()
+        meta_key = f"event_bonus_distributed_{event_key}_{end_date}"
+        c.execute("SELECT value FROM bot_meta WHERE key = ?", (meta_key,))
+        if c.fetchone():
+            conn.close()
+            continue
+
+        c.execute("""
+            SELECT DISTINCT rp.discord_id
+            FROM run_players rp
+            JOIN runs r ON rp.run_id = r.id
+            WHERE r.event_type = ?
+        """, (event_key,))
+        participant_ids = [row[0] for row in c.fetchall()]
+
+        if not participant_ids:
+            c.execute("INSERT INTO bot_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+                      (meta_key, "done", "done"))
+            conn.commit()
+            conn.close()
+            continue
+
+        for pid in participant_ids:
+            add_coins(pid, EVENT_END_BONUS)
+
+        c.execute("INSERT INTO bot_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+                  (meta_key, "done", "done"))
+        conn.commit()
+        conn.close()
+
+        if SHOP_CHANNEL_ID:
+            guild = bot.guilds[0] if bot.guilds else None
+            if guild:
+                shop = guild.get_channel(SHOP_CHANNEL_ID)
+                if shop:
+                    mentions = []
+                    for pid in participant_ids:
+                        m = guild.get_member(pid)
+                        mentions.append(m.mention if m else f"ID:{pid}")
+                    embed = discord.Embed(
+                        title=f"🏆 Fin d'event — {event['name']}",
+                        description=(
+                            f"**+{EVENT_END_BONUS} {FLAMTON}** bonus distribués à **{len(participant_ids)}** participant{'s' if len(participant_ids) > 1 else ''} !\n\n"
+                            f"👥 {', '.join(mentions)}"
+                        ),
+                        color=discord.Color.gold()
+                    )
+                    embed.set_footer(text="Pyrosonge — Bonus de fin d'event automatique")
+                    await shop.send(embed=embed)
+
+        print(f"[EVENT-BONUS] {event['name']} — {len(participant_ids)} participant(s) ont reçu +{EVENT_END_BONUS} Flamtons.")
+
+
+@check_event_end_bonus.before_loop
+async def before_check_event_end_bonus():
+    await bot.wait_until_ready()
+    now = datetime.now(TIMEZONE)
+    target_time = now.replace(hour=0, minute=5, second=0, microsecond=0)
+    if now >= target_time:
+        target_time += timedelta(days=1)
+    wait_seconds = (target_time - now).total_seconds()
+    print(f"[EVENT-BONUS] Vérification fin d'event dans {wait_seconds/3600:.1f}h (à 00h05)")
+    await asyncio.sleep(wait_seconds)
+
+
 @bot.command(name="profil")
 async def profil(ctx: commands.Context, target: discord.Member = None):
     """!profil [@joueur] — Profil complet : solde, stats runs, titre, bonus actifs."""
@@ -3388,6 +3515,7 @@ async def coins_admin(ctx: commands.Context, action: str = "", *, args: str = ""
         c.execute("DELETE FROM coin_daily")
         c.execute("DELETE FROM coin_text_daily")
         c.execute("DELETE FROM solo_voice_daily")
+        c.execute("DELETE FROM raid_daily")
         conn.commit()
         conn.close()
         text_coin_sessions.clear()

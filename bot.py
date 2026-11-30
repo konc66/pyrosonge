@@ -1052,7 +1052,7 @@ async def on_thread_create(thread: discord.Thread):
             ),
             color=discord.Color.blue()
         )
-        embed.set_footer(text=f"+{RAID_REWARD} {FLAMTON} par participant")
+        embed.set_footer(text=f"+{RAID_REWARD} Flamtons par participant")
         msg = await thread.send(content=role_ping if role_ping else None, embed=embed)
         await msg.add_reaction(RAID_REACTION)
 

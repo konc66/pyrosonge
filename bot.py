@@ -2502,8 +2502,8 @@ async def buy(ctx: commands.Context, *, args: str = ""):
         try:
             await target.edit(nick=surnom)
             renamed = True
-            add_active_item(target.id, "rename", old_nick, 1)
-            await ctx.reply(f"✏️ **{old_nick}** a été renommé en **{surnom}** pour 1h !\n💰 -{price} {FLAMTON} | Solde : {get_balance(ctx.author.id)} {FLAMTON}")
+            add_active_item(target.id, "rename", old_nick, 24)
+            await ctx.reply(f"✏️ **{old_nick}** a été renommé en **{surnom}** pour 24h !\n💰 -{price} {FLAMTON} | Solde : {get_balance(ctx.author.id)} {FLAMTON}")
         except Exception:
             fun_ch = ctx.guild.get_channel(FUN_CHANNEL_ID) if FUN_CHANNEL_ID else ctx.channel
             embed = discord.Embed(

@@ -2275,43 +2275,6 @@ async def supprun(ctx: commands.Context):
     await ctx.reply(f"🗑️ Run #{run_id} supprimée ({run_intensite} — {run_temps} — {run_resultat}).{reclaim_txt}")
 
 
-@bot.command(name="event")
-async def event_list(ctx: commands.Context):
-    """!event — Liste des événements."""
-    if ctx.channel.id not in ALLOWED_CHANNEL_IDS:
-        return
-
-    now_paris = datetime.now(TIMEZONE)
-    embed = discord.Embed(title="📅 Événements", color=discord.Color.blue())
-
-    for etype, edata in EVENTS.items():
-        start = datetime.strptime(edata["start"], "%Y-%m-%d")
-        end = datetime.strptime(edata["end"], "%Y-%m-%d")
-
-        if now_paris.date() < start.date():
-            status = "⏳ À venir"
-        elif now_paris.date() > end.date():
-            status = "🏁 Terminé"
-        else:
-            status = "🟢 En cours"
-
-        # Compter les runs
-        conn = sqlite3.connect("save.db")
-        c = conn.cursor()
-        c.execute("SELECT COUNT(*) FROM runs WHERE event_type = ?", (etype,))
-        nb_runs = c.fetchone()[0]
-        c.execute("SELECT COUNT(DISTINCT rp.discord_id) FROM run_players rp JOIN runs r ON r.id = rp.run_id WHERE r.event_type = ?", (etype,))
-        nb_players = c.fetchone()[0]
-        conn.close()
-
-        embed.add_field(
-            name=f"{status} {edata['name']}",
-            value=f"📅 {edata['start']} → {edata['end']}\n🎮 {nb_runs} runs | 👥 {nb_players} joueurs\nCommande : `!{etype}`",
-            inline=False
-        )
-
-    await ctx.reply(embed=embed)
-
 
 @bot.command(name="inscrits")
 async def inscrits(ctx: commands.Context):
@@ -4192,11 +4155,31 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
 
     conn.close()
 
-    if not upcoming and not active and not recent_closed:
+    # Speed Rush events (songe/bolgrot)
+    now_paris = datetime.now(TIMEZONE)
+    speed_rush_lines = []
+    for etype, edata in EVENTS.items():
+        start = datetime.strptime(edata["start"], "%Y-%m-%d")
+        end = datetime.strptime(edata["end"], "%Y-%m-%d")
+        if now_paris.date() < start.date():
+            delta = (start.date() - now_paris.date()).days
+            speed_rush_lines.append(f"📆 **{edata['name']}** — dans {delta}j ({start.strftime('%d/%m')}) — `!{etype}`")
+        elif now_paris.date() <= end.date():
+            sr_conn = sqlite3.connect("save.db")
+            sr_c = sr_conn.cursor()
+            sr_c.execute("SELECT COUNT(*) FROM runs WHERE event_type = ?", (etype,))
+            nb_runs = sr_c.fetchone()[0]
+            sr_conn.close()
+            speed_rush_lines.append(f"🟢 **{edata['name']}** — {nb_runs} runs — `!{etype}`")
+
+    if not upcoming and not active and not recent_closed and not speed_rush_lines:
         await ctx.reply("📅 Aucun événement prévu. Un admin peut en créer avec `!event create`.")
         return
 
     embed = discord.Embed(title="📅 Événements Pyrosonge", color=discord.Color.purple())
+
+    if speed_rush_lines:
+        embed.add_field(name="⚔️ Speed Rush", value="\n".join(speed_rush_lines), inline=False)
 
     if active:
         lines = []

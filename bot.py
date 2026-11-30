@@ -3931,33 +3931,35 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
 
     is_admin = any(role.name == ADMIN_ROLE for role in ctx.author.roles) or ctx.author.guild_permissions.administrator
 
-    # --- !event create "nom" YYYY-MM-DD [reward] [description] ---
+    # --- !event create Nom de l'event YYYY-MM-DD [reward] [description...] ---
     if sub == "create":
         if not is_admin:
             await ctx.reply(f"❌ Réservé aux **{ADMIN_ROLE}** / administrateurs.")
             return
-        import shlex
-        try:
-            tokens = shlex.split(rest)
-        except ValueError:
-            tokens = rest.split()
-        if len(tokens) < 2:
-            await ctx.reply('❌ Usage : `!event create "Nom" YYYY-MM-DD [reward] [description]`')
+        import re as _re
+        date_match = _re.search(r'(\d{4}-\d{2}-\d{2})', rest)
+        if not date_match:
+            await ctx.reply('❌ Usage : `!event create Nom YYYY-MM-DD [reward] [description]`')
             return
-        name = tokens[0]
-        date_str = tokens[1]
+        date_str = date_match.group(1)
         try:
             datetime.strptime(date_str, "%Y-%m-%d")
         except ValueError:
             await ctx.reply("❌ Format de date invalide. Utilise `YYYY-MM-DD`.")
             return
+        name = rest[:date_match.start()].strip()
+        after_date = rest[date_match.end():].strip()
+        if not name:
+            await ctx.reply('❌ Usage : `!event create Nom YYYY-MM-DD [reward] [description]`')
+            return
         reward = EVENT_DEFAULT_REWARD
         description = ""
-        if len(tokens) > 2 and tokens[2].isdigit():
-            reward = int(tokens[2])
-            description = " ".join(tokens[3:]) if len(tokens) > 3 else ""
+        after_tokens = after_date.split() if after_date else []
+        if after_tokens and after_tokens[0].isdigit():
+            reward = int(after_tokens[0])
+            description = " ".join(after_tokens[1:]) if len(after_tokens) > 1 else ""
         else:
-            description = " ".join(tokens[2:]) if len(tokens) > 2 else ""
+            description = after_date
 
         conn = sqlite3.connect("save.db")
         c = conn.cursor()

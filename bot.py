@@ -93,6 +93,14 @@ EVENT_DIFFICULTY_MULTIPLIERS = {
     "cauchemar iii": 2.0,
 }
 
+# --- Streak vocal config ---
+STREAK_MIN_MINUTES = 15
+STREAK_CYCLE_DAYS = 30
+STREAK_TIERS = {3: 10, 7: 25, 14: 50, 30: 100}
+
+# --- Anniversary config ---
+ANNIVERSARY_REWARDS = {1: 100, 2: 200, 3: 300}
+
 # --- Shop config ---
 SHOP_ROLES = {
     "bronze": {"price": 300, "days": 30, "discount": 0.05, "role_name": "🥉 • Bronze"},
@@ -241,6 +249,22 @@ def init_db():
         CREATE TABLE IF NOT EXISTS bot_meta (
             key TEXT PRIMARY KEY,
             value TEXT
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS vocal_daily_minutes (
+            discord_id INTEGER NOT NULL,
+            date TEXT NOT NULL,
+            minutes REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY (discord_id, date)
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS vocal_streaks (
+            discord_id INTEGER PRIMARY KEY,
+            current_streak INTEGER NOT NULL DEFAULT 0,
+            cycle_start TEXT NOT NULL,
+            tiers_claimed TEXT NOT NULL DEFAULT ''
         )
     """)
     # Migration : ajouter event_type si la colonne n'existe pas
@@ -442,6 +466,19 @@ def add_daily_earned(discord_id: int, amount: int):
     c = conn.cursor()
     c.execute("INSERT INTO coin_daily (discord_id, date, earned) VALUES (?, ?, ?) ON CONFLICT(discord_id, date) DO UPDATE SET earned = earned + ?",
               (discord_id, today, amount, amount))
+    conn.commit()
+    conn.close()
+
+
+# --- Vocal daily minutes (streak) ---
+def _add_vocal_daily_minutes(discord_id: int, minutes: float):
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+    c.execute(
+        "INSERT INTO vocal_daily_minutes (discord_id, date, minutes) VALUES (?, ?, ?) "
+        "ON CONFLICT(discord_id, date) DO UPDATE SET minutes = minutes + ?",
+        (discord_id, today, minutes, minutes))
     conn.commit()
     conn.close()
 
@@ -785,6 +822,135 @@ async def before_cleanup_old_messages():
     await asyncio.sleep(wait)
 
 
+@tasks.loop(hours=24)
+async def daily_streak_check():
+    """Vérifie les streaks vocales et verse les bonus aux paliers."""
+    from datetime import timedelta
+    yesterday = (datetime.now(TIMEZONE) - timedelta(days=1)).strftime("%Y-%m-%d")
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    guild = bot.guilds[0] if bot.guilds else None
+    if not guild:
+        return
+
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+
+    c.execute("SELECT discord_id, minutes FROM vocal_daily_minutes WHERE date = ?", (yesterday,))
+    active_users = {row[0]: row[1] for row in c.fetchall()}
+
+    c.execute("SELECT discord_id, current_streak, cycle_start, tiers_claimed FROM vocal_streaks")
+    all_streaks = {row[0]: {"streak": row[1], "cycle_start": row[2], "tiers": row[3]} for row in c.fetchall()}
+
+    notify_channel = None
+    if FUN_CHANNEL_ID:
+        notify_channel = guild.get_channel(FUN_CHANNEL_ID)
+    if not notify_channel and ALLOWED_CHANNEL_IDS:
+        notify_channel = guild.get_channel(ALLOWED_CHANNEL_IDS[0])
+
+    for member in guild.members:
+        if member.bot:
+            continue
+        uid = member.id
+        minutes = active_users.get(uid, 0)
+        info = all_streaks.get(uid, {"streak": 0, "cycle_start": today, "tiers": ""})
+
+        cycle_start = info["cycle_start"]
+        days_in_cycle = (datetime.strptime(today, "%Y-%m-%d") - datetime.strptime(cycle_start, "%Y-%m-%d")).days
+        if days_in_cycle >= STREAK_CYCLE_DAYS:
+            info = {"streak": 0, "cycle_start": today, "tiers": ""}
+
+        if minutes >= STREAK_MIN_MINUTES:
+            info["streak"] += 1
+        else:
+            info["streak"] = 0
+
+        claimed_tiers = set(info["tiers"].split(",")) if info["tiers"] else set()
+        for tier_days, bonus in sorted(STREAK_TIERS.items()):
+            if info["streak"] >= tier_days and str(tier_days) not in claimed_tiers:
+                add_coins(uid, bonus)
+                claimed_tiers.add(str(tier_days))
+                if notify_channel:
+                    try:
+                        await notify_channel.send(
+                            f"🔥 **{member.display_name}** a atteint **{tier_days} jours** de streak vocale ! "
+                            f"+{bonus} {FLAMTON} bonus !")
+                    except discord.Forbidden:
+                        pass
+
+        tiers_str = ",".join(sorted(claimed_tiers))
+        c.execute(
+            "INSERT INTO vocal_streaks (discord_id, current_streak, cycle_start, tiers_claimed) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(discord_id) DO UPDATE SET "
+            "current_streak = ?, cycle_start = ?, tiers_claimed = ?",
+            (uid, info["streak"], info["cycle_start"], tiers_str,
+             info["streak"], info["cycle_start"], tiers_str))
+
+    conn.commit()
+    conn.close()
+    print(f"[STREAK] Check streaks terminé — {len(active_users)} membres actifs hier")
+
+
+@daily_streak_check.before_loop
+async def before_daily_streak_check():
+    await bot.wait_until_ready()
+    import pytz
+    from datetime import timedelta
+    now = datetime.now(pytz.timezone("Europe/Paris"))
+    target = now.replace(hour=3, minute=5, second=0, microsecond=0)
+    if now >= target:
+        target += timedelta(days=1)
+    wait = (target - now).total_seconds()
+    print(f"[STREAK] Prochain check dans {wait/3600:.1f}h (à 3h05)")
+    await asyncio.sleep(wait)
+
+
+@tasks.loop(hours=24)
+async def daily_anniversary_check():
+    """Félicite les membres qui fêtent leur anniversaire de guilde."""
+    guild = bot.guilds[0] if bot.guilds else None
+    if not guild:
+        return
+
+    notify_channel = None
+    if FUN_CHANNEL_ID:
+        notify_channel = guild.get_channel(FUN_CHANNEL_ID)
+    if not notify_channel and ALLOWED_CHANNEL_IDS:
+        notify_channel = guild.get_channel(ALLOWED_CHANNEL_IDS[0])
+    if not notify_channel:
+        return
+
+    today = datetime.now(TIMEZONE)
+    for member in guild.members:
+        if member.bot or not member.joined_at:
+            continue
+        joined = member.joined_at
+        if joined.month == today.month and joined.day == today.day and joined.year < today.year:
+            years = today.year - joined.year
+            reward = ANNIVERSARY_REWARDS.get(years, ANNIVERSARY_REWARDS.get(3, 300))
+            add_coins(member.id, reward)
+            try:
+                await notify_channel.send(
+                    f"🎂 **{member.display_name}** fête ses **{years} an{'s' if years > 1 else ''}** "
+                    f"dans La Flame ! +{reward} {FLAMTON} 🔥")
+            except discord.Forbidden:
+                pass
+    print("[ANNIVERSARY] Check anniversaires terminé")
+
+
+@daily_anniversary_check.before_loop
+async def before_daily_anniversary_check():
+    await bot.wait_until_ready()
+    import pytz
+    from datetime import timedelta
+    now = datetime.now(pytz.timezone("Europe/Paris"))
+    target = now.replace(hour=10, minute=0, second=0, microsecond=0)
+    if now >= target:
+        target += timedelta(days=1)
+    wait = (target - now).total_seconds()
+    print(f"[ANNIVERSARY] Prochain check dans {wait/3600:.1f}h (à 10h)")
+    await asyncio.sleep(wait)
+
+
 async def first_boot_intro():
     """Envoie un message d'intro dans chaque salon dédié — une seule fois, jamais après."""
     conn = sqlite3.connect("save.db")
@@ -869,6 +1035,12 @@ async def on_ready():
     if CLEANUP_CHANNEL_IDS and not cleanup_old_messages.is_running():
         cleanup_old_messages.start()
         print(f"[CLEANUP] Nettoyage auto > {CLEANUP_DAYS}j activé pour {len(CLEANUP_CHANNEL_IDS)} salon(s).")
+    if not daily_streak_check.is_running():
+        daily_streak_check.start()
+        print("[STREAK] Streak vocale activée (check quotidien à 3h05).")
+    if not daily_anniversary_check.is_running():
+        daily_anniversary_check.start()
+        print("[ANNIVERSARY] Anniversaires de guilde activés (check quotidien à 10h).")
         print("[HELP-REMINDER] Rappels commandes toutes les 12h activé.")
     if not check_event_end_bonus.is_running():
         check_event_end_bonus.start()
@@ -1245,6 +1417,8 @@ async def vocal_coin_tick():
 
         if session["afk"]:
             continue
+
+        _add_vocal_daily_minutes(user_id, TICK_MINUTES)
 
         # Trouver le channel
         channel = bot.get_channel(session["channel_id"])
@@ -3332,6 +3506,45 @@ async def before_check_event_end_bonus():
     await asyncio.sleep(wait_seconds)
 
 
+@bot.command(name="streak")
+async def streak_cmd(ctx: commands.Context, target: discord.Member = None):
+    """!streak [@joueur] — Voir la streak vocale."""
+    member = target or ctx.author
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+    c.execute("SELECT current_streak, cycle_start, tiers_claimed FROM vocal_streaks WHERE discord_id = ?", (member.id,))
+    row = c.fetchone()
+    today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    c.execute("SELECT minutes FROM vocal_daily_minutes WHERE discord_id = ? AND date = ?", (member.id, today))
+    today_row = c.fetchone()
+    conn.close()
+
+    streak = row[0] if row else 0
+    tiers_claimed = set(row[2].split(",")) if row and row[2] else set()
+    today_minutes = today_row[0] if today_row else 0
+
+    tier_lines = []
+    for days, bonus in sorted(STREAK_TIERS.items()):
+        if str(days) in tiers_claimed:
+            tier_lines.append(f"~~{days}j → +{bonus} {FLAMTON}~~ ✅")
+        elif streak >= days:
+            tier_lines.append(f"**{days}j → +{bonus} {FLAMTON}** (prochain check à 3h)")
+        else:
+            tier_lines.append(f"{days}j → +{bonus} {FLAMTON}")
+
+    embed = discord.Embed(
+        title=f"🔥 Streak vocale — {member.display_name}",
+        description=(
+            f"**Streak actuelle** : {streak} jour{'s' if streak > 1 else ''}\n"
+            f"**Aujourd'hui** : {int(today_minutes)} min / {STREAK_MIN_MINUTES} min requises\n\n"
+            f"**Paliers :**\n" + "\n".join(tier_lines)
+        ),
+        color=discord.Color.orange()
+    )
+    embed.set_footer(text=f"Cycle de {STREAK_CYCLE_DAYS} jours — se renouvelle automatiquement")
+    await ctx.reply(embed=embed)
+
+
 @bot.command(name="profil")
 async def profil(ctx: commands.Context, target: discord.Member = None):
     """!profil [@joueur] — Profil complet : solde, stats runs, titre, bonus actifs."""
@@ -3448,6 +3661,7 @@ async def aide(ctx: commands.Context):
         f"🎙️ **Vocal** — 1 {FLAMTON}/2 min (x1.5 à 3-4, x2 à 5+)\n"
         f"🎧 **Solo vocal** — 0.75 {FLAMTON}/2 min (cap {SOLO_VOICE_DAILY_CAP}/jour, ~2h)\n"
         f"✍️ **Écrit** — 2 {FLAMTON}/msg (1 msg/3 min, cap {TEXT_DAILY_CAP}/jour)\n"
+        f"🔥 **Streak** — bonus aux paliers 3/7/14/30j (hors cap)\n"
         f"🧢 Plafond global : {DAILY_CAP}/jour"
     ), inline=False)
     embed.add_field(name="🎰 Casino & Boutique", value=(

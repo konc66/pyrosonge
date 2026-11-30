@@ -36,6 +36,8 @@ BACKUP_CHANNEL_ID = int(os.environ.get("BACKUP_CHANNEL_ID", "0")) or None
 CASINO_CHANNEL_ID = int(os.environ.get("CASINO_CHANNEL_ID", "0")) or None
 SHOP_CHANNEL_ID = int(os.environ.get("SHOP_CHANNEL_ID", "0")) or None
 ADMIN_NOTIFY_CHANNEL_ID = int(os.environ.get("ADMIN_NOTIFY_CHANNEL_ID", "0")) or None
+DIVERS_CHANNEL_ID = int(os.environ.get("DIVERS_CHANNEL_ID", "0")) or None
+CHANGELOG_CHANNEL_ID = int(os.environ.get("CHANGELOG_CHANNEL_ID", "0")) or None
 GUILD_MEMBER_ROLE_ID = int(os.environ.get("GUILD_MEMBER_ROLE_ID", "0")) or None
 FUN_CHANNEL_ID = int(os.environ.get("FUN_CHANNEL_ID", "0")) or None
 ENTRAIDE_CHANNEL_ID = int(os.environ.get("ENTRAIDE_CHANNEL_ID", "0")) or None
@@ -483,6 +485,21 @@ def _add_vocal_daily_minutes(discord_id: int, minutes: float):
     conn.close()
 
 
+# --- Admin log helper ---
+async def admin_log(message: str):
+    if not ADMIN_NOTIFY_CHANNEL_ID:
+        return
+    guild = bot.guilds[0] if bot.guilds else None
+    if not guild:
+        return
+    ch = guild.get_channel(ADMIN_NOTIFY_CHANNEL_ID)
+    if ch:
+        try:
+            await ch.send(f"🤖 {message}")
+        except discord.Forbidden:
+            pass
+
+
 # --- Donation tracking ---
 def get_daily_donated(discord_id: int) -> int:
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
@@ -772,6 +789,7 @@ async def channel_help_reminder():
                       (meta_key, str(new_msg.id), str(new_msg.id)))
         except Exception as e:
             print(f"[HELP-REMINDER] Erreur envoi {channel.name}: {e}")
+            await admin_log(f"⚠️ [HELP-REMINDER] Erreur envoi {channel.name}: {e}")
     conn.commit()
     conn.close()
     print("[HELP-REMINDER] Rappels commandes envoyés (anciens supprimés).")
@@ -806,6 +824,7 @@ async def cleanup_old_messages():
                 pass
         if deleted:
             print(f"[CLEANUP] {deleted} message(s) > {CLEANUP_DAYS}j supprimé(s) dans #{ch.name}")
+            await admin_log(f"[CLEANUP] {deleted} message(s) supprimé(s) dans #{ch.name}")
 
 
 @cleanup_old_messages.before_loop
@@ -842,10 +861,10 @@ async def daily_streak_check():
     all_streaks = {row[0]: {"streak": row[1], "cycle_start": row[2], "tiers": row[3]} for row in c.fetchall()}
 
     notify_channel = None
-    if FUN_CHANNEL_ID:
+    if DIVERS_CHANNEL_ID:
+        notify_channel = guild.get_channel(DIVERS_CHANNEL_ID)
+    if not notify_channel and FUN_CHANNEL_ID:
         notify_channel = guild.get_channel(FUN_CHANNEL_ID)
-    if not notify_channel and ALLOWED_CHANNEL_IDS:
-        notify_channel = guild.get_channel(ALLOWED_CHANNEL_IDS[0])
 
     for member in guild.members:
         if member.bot:
@@ -912,10 +931,10 @@ async def daily_anniversary_check():
         return
 
     notify_channel = None
-    if FUN_CHANNEL_ID:
+    if DIVERS_CHANNEL_ID:
+        notify_channel = guild.get_channel(DIVERS_CHANNEL_ID)
+    if not notify_channel and FUN_CHANNEL_ID:
         notify_channel = guild.get_channel(FUN_CHANNEL_ID)
-    if not notify_channel and ALLOWED_CHANNEL_IDS:
-        notify_channel = guild.get_channel(ALLOWED_CHANNEL_IDS[0])
     if not notify_channel:
         return
 
@@ -948,6 +967,123 @@ async def before_daily_anniversary_check():
         target += timedelta(days=1)
     wait = (target - now).total_seconds()
     print(f"[ANNIVERSARY] Prochain check dans {wait/3600:.1f}h (à 10h)")
+    await asyncio.sleep(wait)
+
+
+@tasks.loop(hours=168)
+async def weekly_summary():
+    """Résumé hebdomadaire posté le mardi à 8h30."""
+    from datetime import timedelta
+    guild = bot.guilds[0] if bot.guilds else None
+    if not guild:
+        return
+
+    notify_channel = None
+    if DIVERS_CHANNEL_ID:
+        notify_channel = guild.get_channel(DIVERS_CHANNEL_ID)
+    if not notify_channel:
+        return
+
+    now = datetime.now(TIMEZONE)
+    week_ago = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+    today_str = now.strftime("%d/%m")
+    week_ago_str = (now - timedelta(days=7)).strftime("%d/%m")
+
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+
+    # Total Flamtons distribués cette semaine
+    c.execute("SELECT COALESCE(SUM(earned), 0) FROM coin_daily WHERE date >= ?", (week_ago,))
+    total_distributed = c.fetchone()[0]
+
+    # Top 3 vocal (via vocal_daily_minutes)
+    c.execute(
+        "SELECT discord_id, SUM(minutes) as total FROM vocal_daily_minutes WHERE date >= ? "
+        "GROUP BY discord_id ORDER BY total DESC LIMIT 3", (week_ago,))
+    top_vocal = c.fetchall()
+
+    # Plus grosse fortune
+    c.execute("SELECT discord_id, balance FROM wallets ORDER BY balance DESC LIMIT 1")
+    top_rich = c.fetchone()
+
+    # Streaks actives
+    c.execute("SELECT COUNT(*) FROM vocal_streaks WHERE current_streak > 0")
+    active_streaks = c.fetchone()[0]
+    c.execute("SELECT discord_id, current_streak FROM vocal_streaks ORDER BY current_streak DESC LIMIT 1")
+    best_streak = c.fetchone()
+
+    # Messages écrits cette semaine (via coin_text_daily)
+    c.execute(
+        "SELECT discord_id, SUM(earned) as total FROM coin_text_daily WHERE date >= ? "
+        "GROUP BY discord_id ORDER BY total DESC LIMIT 1", (week_ago,))
+    top_text = c.fetchone()
+
+    conn.close()
+
+    # Build embed
+    embed = discord.Embed(
+        title=f"📊 Résumé de la semaine — {week_ago_str} → {today_str}",
+        color=discord.Color.blue()
+    )
+
+    # Vocal
+    vocal_lines = []
+    medals = ["👑", "🥈", "🥉"]
+    for i, (uid, mins) in enumerate(top_vocal):
+        member = guild.get_member(uid)
+        name = member.display_name if member else f"<@{uid}>"
+        h, m = divmod(int(mins), 60)
+        vocal_lines.append(f"{medals[i]} {name} ({h}h{m:02d})")
+    if vocal_lines:
+        embed.add_field(name="🎙️ Vocal", value="\n".join(vocal_lines), inline=False)
+
+    # Streaks
+    streak_text = f"Streaks actives : **{active_streaks}** membres"
+    if best_streak:
+        m = guild.get_member(best_streak[0])
+        name = m.display_name if m else f"<@{best_streak[0]}>"
+        streak_text = f"🔥 Meilleure : **{name}** ({best_streak[1]}j)\n" + streak_text
+    embed.add_field(name="🔥 Streaks", value=streak_text, inline=False)
+
+    # Tchat
+    if top_text and top_text[1]:
+        m = guild.get_member(top_text[0])
+        name = m.display_name if m else f"<@{top_text[0]}>"
+        msgs_approx = top_text[1] // TEXT_COIN_PAYOUT if TEXT_COIN_PAYOUT else top_text[1]
+        embed.add_field(name="✍️ Tchat", value=f"💬 Plus actif : **{name}** (~{msgs_approx} messages)", inline=False)
+
+    # Économie
+    eco_text = f"{FLAMTON} distribués : **{total_distributed}**"
+    if top_rich:
+        m = guild.get_member(top_rich[0])
+        name = m.display_name if m else f"<@{top_rich[0]}>"
+        eco_text += f"\n💰 Plus grosse fortune : **{name}** ({top_rich[1]} {FLAMTON})"
+    embed.add_field(name="💰 Économie", value=eco_text, inline=False)
+
+    # Nouveaux membres (joined this week)
+    new_members = [m for m in guild.members if m.joined_at and m.joined_at.date() >= (now - timedelta(days=7)).date() and not m.bot]
+    if new_members:
+        embed.add_field(name="🆕 Nouveaux", value=f"**{len(new_members)}** nouveau{'x' if len(new_members) > 1 else ''} cette semaine", inline=False)
+
+    embed.set_footer(text="Pyrosonge — Résumé hebdomadaire")
+    ping = f"<@&{GUILD_MEMBER_ROLE_ID}>" if GUILD_MEMBER_ROLE_ID else ""
+    await notify_channel.send(content=ping or None, embed=embed)
+    print("[WEEKLY] Résumé hebdomadaire posté")
+
+
+@weekly_summary.before_loop
+async def before_weekly_summary():
+    await bot.wait_until_ready()
+    import pytz
+    from datetime import timedelta
+    now = datetime.now(pytz.timezone("Europe/Paris"))
+    # Trouver le prochain mardi à 8h30
+    days_until_tuesday = (1 - now.weekday()) % 7
+    if days_until_tuesday == 0 and (now.hour > 8 or (now.hour == 8 and now.minute >= 30)):
+        days_until_tuesday = 7
+    target = (now + timedelta(days=days_until_tuesday)).replace(hour=8, minute=30, second=0, microsecond=0)
+    wait = (target - now).total_seconds()
+    print(f"[WEEKLY] Prochain résumé dans {wait/3600:.1f}h (mardi 8h30)")
     await asyncio.sleep(wait)
 
 
@@ -1041,6 +1177,9 @@ async def on_ready():
     if not daily_anniversary_check.is_running():
         daily_anniversary_check.start()
         print("[ANNIVERSARY] Anniversaires de guilde activés (check quotidien à 10h).")
+    if not weekly_summary.is_running():
+        weekly_summary.start()
+        print("[WEEKLY] Résumé hebdomadaire activé (mardi 8h30).")
         print("[HELP-REMINDER] Rappels commandes toutes les 12h activé.")
     if not check_event_end_bonus.is_running():
         check_event_end_bonus.start()
@@ -3374,6 +3513,7 @@ async def daily_roast():
             await channel.send(target.mention, embed=embed)
         except Exception as e:
             print(f"[ROAST] Erreur Gemini : {e}")
+            await admin_log(f"⚠️ [ROAST] Erreur Gemini : {e}")
 
 @daily_roast.before_loop
 async def before_daily_roast():
@@ -3416,6 +3556,7 @@ async def daily_compliment():
             await channel.send(target.mention, embed=embed)
         except Exception as e:
             print(f"[COMPLIMENT] Erreur Gemini : {e}")
+            await admin_log(f"⚠️ [COMPLIMENT] Erreur Gemini : {e}")
 
 @daily_compliment.before_loop
 async def before_daily_compliment():
@@ -3703,6 +3844,41 @@ async def aide(ctx: commands.Context):
     ), inline=False)
 
     await ctx.reply(embed=embed)
+
+
+@bot.command(name="changelog")
+async def changelog_cmd(ctx: commands.Context, *, text: str = ""):
+    """!changelog <texte> — Poste une entrée changelog (admin)."""
+    is_admin = any(role.name == ADMIN_ROLE for role in ctx.author.roles) or ctx.author.guild_permissions.administrator
+    if not is_admin:
+        await ctx.reply(f"❌ Réservé aux **{ADMIN_ROLE}** / administrateurs.")
+        return
+    if not text:
+        await ctx.reply("❌ Usage : `!changelog <texte de la mise à jour>`")
+        return
+    if not CHANGELOG_CHANNEL_ID:
+        await ctx.reply("❌ `CHANGELOG_CHANNEL_ID` non configuré.")
+        return
+    ch = ctx.guild.get_channel(CHANGELOG_CHANNEL_ID)
+    if not ch:
+        await ctx.reply("❌ Salon changelog introuvable.")
+        return
+    today = datetime.now(TIMEZONE).strftime("%d/%m/%Y")
+    lines = text.split(";")
+    body = "\n".join(f"> {line.strip()}" for line in lines if line.strip())
+    ping = f"<@&{GUILD_MEMBER_ROLE_ID}>" if GUILD_MEMBER_ROLE_ID else ""
+    embed = discord.Embed(
+        title=f"📋 Mise à jour — {today}",
+        description=body,
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text=f"Par {ctx.author.display_name}")
+    await ch.send(content=ping or None, embed=embed)
+    await ctx.reply(f"✅ Changelog posté dans <#{CHANGELOG_CHANNEL_ID}>")
+    try:
+        await ctx.message.delete()
+    except (discord.NotFound, discord.Forbidden):
+        pass
 
 
 @bot.command(name="coins")

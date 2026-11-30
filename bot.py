@@ -749,7 +749,7 @@ CLEANUP_DAYS = 7
 CLEANUP_CHANNEL_IDS = list(filter(None, {FUN_CHANNEL_ID, CASINO_CHANNEL_ID}))
 
 
-@tasks.loop(hours=12)
+@tasks.loop(hours=24)
 async def cleanup_old_messages():
     from datetime import timedelta
     cutoff = discord.utils.utcnow() - timedelta(days=CLEANUP_DAYS)
@@ -774,6 +774,15 @@ async def cleanup_old_messages():
 @cleanup_old_messages.before_loop
 async def before_cleanup_old_messages():
     await bot.wait_until_ready()
+    import pytz
+    from datetime import timedelta
+    now = datetime.now(pytz.timezone("Europe/Paris"))
+    target = now.replace(hour=3, minute=0, second=0, microsecond=0)
+    if now >= target:
+        target += timedelta(days=1)
+    wait = (target - now).total_seconds()
+    print(f"[CLEANUP] Prochain nettoyage dans {wait/3600:.1f}h (à 3h)")
+    await asyncio.sleep(wait)
 
 
 async def first_boot_intro():

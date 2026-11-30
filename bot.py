@@ -40,6 +40,7 @@ GUILD_MEMBER_ROLE_ID = int(os.environ.get("GUILD_MEMBER_ROLE_ID", "0")) or None
 FUN_CHANNEL_ID = int(os.environ.get("FUN_CHANNEL_ID", "0")) or None
 ENTRAIDE_CHANNEL_ID = int(os.environ.get("ENTRAIDE_CHANNEL_ID", "0")) or None
 ENTRAIDE_CATEGORY_ID = int(os.environ.get("ENTRAIDE_CATEGORY_ID", "0")) or None
+RAID_FORUM_ID = int(os.environ.get("RAID_FORUM_ID", "0")) or None
 
 # Salons/catégories où l'écrit rapporte des Flamtons
 _text_channels_raw = os.environ.get("TEXT_COIN_CHANNEL_IDS", "")
@@ -1015,6 +1016,121 @@ async def on_voice_state_update(member, before, after):
         session["mute_since"] = None
         session["last_active"] = now
         session["afk"] = False
+
+
+# --- Raid Forum auto-tracking ---
+
+RAID_REACTION = "⚔️"
+
+@bot.event
+async def on_thread_create(thread: discord.Thread):
+    """Quand un post est créé dans le forum raids, le bot poste le message d'inscription."""
+    if not RAID_FORUM_ID:
+        return
+    if thread.parent_id != RAID_FORUM_ID:
+        return
+    try:
+        await asyncio.sleep(1)
+        starter = thread.starter_message
+        if not starter:
+            starter = await thread.fetch_message(thread.id)
+        content_text = starter.content if starter else ""
+
+        role_ping = ""
+        if GUILD_MEMBER_ROLE_ID:
+            role_ping = f"\n\n<@&{GUILD_MEMBER_ROLE_ID}>"
+
+        embed = discord.Embed(
+            title=f"⚔️ {thread.name}",
+            description=(
+                f"{content_text}\n\n"
+                f"**Réagis {RAID_REACTION} ci-dessous pour confirmer ta participation !**\n"
+                f"Les {FLAMTON} seront distribués automatiquement à la fermeture du post."
+            ) if content_text else (
+                f"**Réagis {RAID_REACTION} ci-dessous pour confirmer ta participation !**\n"
+                f"Les {FLAMTON} seront distribués automatiquement à la fermeture du post."
+            ),
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text=f"+{RAID_REWARD} {FLAMTON} par participant")
+        msg = await thread.send(content=role_ping if role_ping else None, embed=embed)
+        await msg.add_reaction(RAID_REACTION)
+
+        conn = sqlite3.connect("save.db")
+        c = conn.cursor()
+        c.execute("INSERT INTO bot_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+                  (f"raid_msg_{thread.id}", str(msg.id), str(msg.id)))
+        conn.commit()
+        conn.close()
+        print(f"[RAID] Post détecté : {thread.name} — message d'inscription posté.")
+    except Exception as e:
+        print(f"[RAID] Erreur on_thread_create : {e}")
+
+
+@bot.event
+async def on_thread_update(before: discord.Thread, after: discord.Thread):
+    """Quand un post raid est archivé, distribue les Flamtons aux participants."""
+    if not RAID_FORUM_ID:
+        return
+    if after.parent_id != RAID_FORUM_ID:
+        return
+    if before.archived or not after.archived:
+        return
+
+    try:
+        conn = sqlite3.connect("save.db")
+        c = conn.cursor()
+        meta_key = f"raid_msg_{after.id}"
+        c.execute("SELECT value FROM bot_meta WHERE key = ?", (meta_key,))
+        row = c.fetchone()
+        conn.close()
+        if not row:
+            print(f"[RAID] Post archivé {after.name} mais pas de message d'inscription trouvé.")
+            return
+
+        msg_id = int(row[0])
+        msg = await after.fetch_message(msg_id)
+
+        participants = []
+        for reaction in msg.reactions:
+            if str(reaction.emoji) == RAID_REACTION:
+                async for user in reaction.users():
+                    if not user.bot:
+                        participants.append(user)
+                break
+
+        if not participants:
+            print(f"[RAID] Post archivé {after.name} — aucun participant.")
+            return
+
+        for user in participants:
+            add_coins(user.id, RAID_REWARD)
+
+        names = ", ".join(u.mention for u in participants)
+        embed = discord.Embed(
+            title=f"⚔️ Raid terminé — {after.name}",
+            description=(
+                f"**+{RAID_REWARD} {FLAMTON}** distribués à **{len(participants)}** participant{'s' if len(participants) > 1 else ''} !\n\n"
+                f"👥 {names}"
+            ),
+            color=discord.Color.blue()
+        )
+        embed.set_footer(text="Pyrosonge — Récompense raid automatique")
+
+        if SHOP_CHANNEL_ID:
+            shop = bot.get_channel(SHOP_CHANNEL_ID)
+            if shop:
+                await shop.send(embed=embed)
+
+        conn = sqlite3.connect("save.db")
+        c = conn.cursor()
+        c.execute("DELETE FROM bot_meta WHERE key = ?", (meta_key,))
+        conn.commit()
+        conn.close()
+
+        print(f"[RAID] {after.name} — {len(participants)} participant(s) récompensé(s).")
+    except Exception as e:
+        print(f"[RAID] Erreur on_thread_update : {e}")
 
 
 @tasks.loop(minutes=2)
@@ -3175,6 +3291,11 @@ async def aide(ctx: commands.Context):
         "`!entraide <demande>` — crée un ticket privé\n"
         "✅ Réagis sur une annonce ou `!prendre` pour aider\n"
         "`!fermer` — ferme un ticket (créateur, helper ou admin)"
+    ), inline=False)
+    embed.add_field(name="⚔️ Raids", value=(
+        f"Crée un post dans le forum raids → le bot gère l'inscription\n"
+        f"Réagis ⚔️ pour participer → +{RAID_REWARD} {FLAMTON} auto à la fermeture\n"
+        f"`!raid @joueurs` — récompense manuelle (admin)"
     ), inline=False)
     embed.add_field(name="🎉 Fun", value=(
         "🔥 **Roast auto** — tous les jours à 12h\n"

@@ -1056,6 +1056,12 @@ async def on_thread_create(thread: discord.Thread):
         msg = await thread.send(content=role_ping if role_ping else None, embed=embed)
         await msg.add_reaction(RAID_REACTION)
 
+        if starter and content_text:
+            try:
+                await starter.edit(content="⚔️ *Voir le message du bot ci-dessous*")
+            except Exception:
+                pass
+
         conn = sqlite3.connect("save.db")
         c = conn.cursor()
         c.execute("INSERT INTO bot_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",

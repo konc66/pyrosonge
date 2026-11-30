@@ -665,22 +665,29 @@ async def before_backup_flush():
 
 
 def _get_channels_info():
-    return {
-        CASINO_CHANNEL_ID: {
-            "title": "🎰 Bienvenue au Casino Pyrosonge !",
+    channels = {}
+    if CASINO_CHANNEL_ID:
+        channels[CASINO_CHANNEL_ID] = {
+            "title": "🎰 Casino & Boutique Pyrosonge",
             "desc": (
-                "**Commandes disponibles ici :**\n"
+                "**🎰 Casino :**\n"
                 f"🎰 `!slots <mise>` — Machine à sous ({SLOTS_MIN_BET}-{SLOTS_MAX_BET} {FLAMTON})\n"
                 f"{FLAMTON} `!coinflip @joueur <mise>` — Pile ou face PvP (10-{COINFLIP_MAX_BET} {FLAMTON})\n"
                 f"🎡 `!roulette <mise> <choix>` — Roulette multi-mise ({ROULETTE_MIN_BET}-{ROULETTE_MAX_BET} {FLAMTON})\n"
-                f"💥 **All-in** : remplace la mise par `all` pour tout miser !\n"
+                f"💥 **All-in** : remplace la mise par `all` pour tout miser !\n\n"
+                "**🛒 Boutique :**\n"
+                "🛒 `!shop` — Voir le catalogue et les prix\n"
+                "🛍️ `!buy <item>` — Acheter un article\n"
+                f"🎁 `!don @joueur <montant>` — Don direct (max {DON_MAX_DAILY}/jour)\n\n"
+                "**💰 Infos :**\n"
                 f"💰 `!solde` — Voir ton solde\n"
                 f"🏆 `!classement-coins` — Top 15 des fortunes\n\n"
                 f"🚫 Toute tentative de génération abusive de {FLAMTON} (AFK, exploit, multicompte...) sera sanctionnée."
             ),
             "color": discord.Color.gold(),
-        },
-        SHOP_CHANNEL_ID: {
+        }
+    if SHOP_CHANNEL_ID and SHOP_CHANNEL_ID != CASINO_CHANNEL_ID:
+        channels[SHOP_CHANNEL_ID] = {
             "title": "🛒 Boutique Pyrosonge",
             "desc": (
                 "**Commandes disponibles ici :**\n"
@@ -691,8 +698,8 @@ def _get_channels_info():
                 f"🚫 Toute tentative de génération abusive de {FLAMTON} (AFK, exploit, multicompte...) sera sanctionnée."
             ),
             "color": discord.Color.purple(),
-        },
-    }
+        }
+    return channels
 
 
 @tasks.loop(hours=12)
@@ -3400,15 +3407,13 @@ async def aide(ctx: commands.Context):
         f"✍️ **Écrit** — 2 {FLAMTON}/msg (1 msg/3 min, cap {TEXT_DAILY_CAP}/jour)\n"
         f"🧢 Plafond global : {DAILY_CAP}/jour"
     ), inline=False)
-    embed.add_field(name="🎰 Casino", value=(
+    embed.add_field(name="🎰 Casino & Boutique", value=(
         "`!solde` — voir ton solde\n"
         "`!classement-coins` — top 15 des fortunes\n"
         f"`!slots <mise>` — machine à sous ({SLOTS_MIN_BET}-{SLOTS_MAX_BET} {FLAMTON})\n"
         f"`!coinflip @joueur <mise>` — pile ou face PvP (10-{COINFLIP_MAX_BET} {FLAMTON})\n"
         f"`!roulette <mise> <choix>` — roulette ({ROULETTE_MIN_BET}-{ROULETTE_MAX_BET} {FLAMTON})\n"
-        "💥 Remplace la mise par `all` pour **tout miser** !"
-    ), inline=False)
-    embed.add_field(name="🛒 Boutique", value=(
+        "💥 Remplace la mise par `all` pour **tout miser** !\n"
         "`!shop` — voir la boutique\n"
         "`!buy <item>` — acheter un article\n"
         f"`!don @joueur <montant>` — don direct (max {DON_MAX_DAILY}/jour)"

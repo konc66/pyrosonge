@@ -2467,11 +2467,11 @@ async def buy(ctx: commands.Context, *, args: str = ""):
             return
         target = ctx.message.mentions[0]
         # Extraire le surnom (après la mention)
-        surnom_match = re.search(r'"([^"]+)"', extra)
+        surnom_match = re.search(r'[""«]([^""»]+)[""»]', extra)
         if not surnom_match:
             surnom_parts = extra.split(None, 1)
             surnom = surnom_parts[1].strip() if len(surnom_parts) > 1 else ""
-            surnom = re.sub(r'<@!?\d+>', '', surnom).strip().strip('"')
+            surnom = re.sub(r'<@!?\d+>', '', surnom).strip().strip('"""«»')
         else:
             surnom = surnom_match.group(1)
 

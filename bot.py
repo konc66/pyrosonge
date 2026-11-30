@@ -95,6 +95,19 @@ EVENT_DIFFICULTY_MULTIPLIERS = {
     "cauchemar iii": 2.0,
 }
 
+# --- Changelog auto (mis à jour à chaque deploy) ---
+BOT_VERSION = "2.5"
+CHANGELOG_ENTRIES = [
+    "Fusion des salons Casino & Boutique en un seul canal",
+    "Système de streak vocale (bonus aux paliers 3/7/14/30 jours, hors cap)",
+    "Anniversaires de guilde automatiques (+Flamtons selon ancienneté)",
+    "Résumé hebdomadaire chaque mardi à 8h30",
+    "Nettoyage auto des messages > 7 jours (#roast-compliment, #casino)",
+    "Commande `!changelog` pour les officiers",
+    "Commande `!streak` pour voir sa progression",
+    "Logs d'erreurs et de maintenance vers #admin-notif",
+]
+
 # --- Streak vocal config ---
 STREAK_MIN_MINUTES = 15
 STREAK_CYCLE_DAYS = 30
@@ -1066,8 +1079,7 @@ async def weekly_summary():
         embed.add_field(name="🆕 Nouveaux", value=f"**{len(new_members)}** nouveau{'x' if len(new_members) > 1 else ''} cette semaine", inline=False)
 
     embed.set_footer(text="Pyrosonge — Résumé hebdomadaire")
-    ping = f"<@&{GUILD_MEMBER_ROLE_ID}>" if GUILD_MEMBER_ROLE_ID else ""
-    await notify_channel.send(content=ping or None, embed=embed)
+    await notify_channel.send(embed=embed)
     print("[WEEKLY] Résumé hebdomadaire posté")
 
 
@@ -1085,6 +1097,45 @@ async def before_weekly_summary():
     wait = (target - now).total_seconds()
     print(f"[WEEKLY] Prochain résumé dans {wait/3600:.1f}h (mardi 8h30)")
     await asyncio.sleep(wait)
+
+
+async def _auto_changelog():
+    """Poste le changelog automatiquement si la version a changé."""
+    if not CHANGELOG_CHANNEL_ID or not CHANGELOG_ENTRIES:
+        return
+    guild = bot.guilds[0] if bot.guilds else None
+    if not guild:
+        return
+    conn = sqlite3.connect("save.db")
+    c = conn.cursor()
+    c.execute("SELECT value FROM bot_meta WHERE key = 'last_changelog_version'")
+    row = c.fetchone()
+    last_version = row[0] if row else None
+    if last_version == BOT_VERSION:
+        conn.close()
+        return
+    ch = guild.get_channel(CHANGELOG_CHANNEL_ID)
+    if not ch:
+        conn.close()
+        return
+    today = datetime.now(TIMEZONE).strftime("%d/%m/%Y")
+    body = "\n".join(f"> {entry}" for entry in CHANGELOG_ENTRIES)
+    embed = discord.Embed(
+        title=f"📋 Mise à jour v{BOT_VERSION} — {today}",
+        description=body,
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text="Pyrosonge Bot")
+    try:
+        await ch.send(embed=embed)
+        c.execute(
+            "INSERT INTO bot_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
+            ("last_changelog_version", BOT_VERSION, BOT_VERSION))
+        conn.commit()
+        print(f"[CHANGELOG] v{BOT_VERSION} posté dans #{ch.name}")
+    except discord.Forbidden:
+        print(f"[CHANGELOG] Impossible de poster dans #{ch.name}")
+    conn.close()
 
 
 async def first_boot_intro():
@@ -1126,6 +1177,7 @@ async def on_ready():
     init_db()
     print(f"Bot connecté: {bot.user}")
     await first_boot_intro()
+    await _auto_changelog()
     if not periodic_backup.is_running():
         periodic_backup.start()
         print("[PERIODIC-BACKUP] Backup de sécurité toutes les 5 min.")
@@ -3866,14 +3918,13 @@ async def changelog_cmd(ctx: commands.Context, *, text: str = ""):
     today = datetime.now(TIMEZONE).strftime("%d/%m/%Y")
     lines = text.split(";")
     body = "\n".join(f"> {line.strip()}" for line in lines if line.strip())
-    ping = f"<@&{GUILD_MEMBER_ROLE_ID}>" if GUILD_MEMBER_ROLE_ID else ""
     embed = discord.Embed(
         title=f"📋 Mise à jour — {today}",
         description=body,
         color=discord.Color.blue()
     )
     embed.set_footer(text=f"Par {ctx.author.display_name}")
-    await ch.send(content=ping or None, embed=embed)
+    await ch.send(embed=embed)
     await ctx.reply(f"✅ Changelog posté dans <#{CHANGELOG_CHANNEL_ID}>")
     try:
         await ctx.message.delete()

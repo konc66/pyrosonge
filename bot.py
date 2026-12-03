@@ -172,7 +172,7 @@ Réponds UNIQUEMENT avec le JSON, rien d'autre.""",
 
 # --- DB ---
 def init_db():
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("""
         CREATE TABLE IF NOT EXISTS runs (
@@ -380,7 +380,7 @@ def get_title(temps_seconds: int, victoires: int, streak: int) -> str:
     return " | ".join(titles) if titles else "🌱 Débutant"
 
 def get_streak(discord_id: int, event_type: str = "songe") -> int:
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("""
         SELECT r.resultat FROM runs r
@@ -481,7 +481,7 @@ def check_event_dates(event_type: str) -> str | None:
 # --- Check previous record ---
 def get_previous_best_time(discord_id: int, event_type: str) -> int | None:
     """Retourne le meilleur temps (en secondes) du joueur, ou None si aucune victoire."""
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("""
         SELECT MIN(r.temps_seconds)
@@ -498,7 +498,7 @@ _backup_dirty = False
 
 
 def get_balance(discord_id: int) -> int:
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT balance FROM wallets WHERE discord_id = ?", (discord_id,))
     row = c.fetchone()
@@ -508,7 +508,7 @@ def get_balance(discord_id: int) -> int:
 
 def add_coins(discord_id: int, amount: int) -> int:
     global _backup_dirty
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("INSERT INTO wallets (discord_id, balance) VALUES (?, ?) ON CONFLICT(discord_id) DO UPDATE SET balance = balance + ?",
               (discord_id, max(amount, 0), amount))
@@ -522,7 +522,7 @@ def add_coins(discord_id: int, amount: int) -> int:
 
 def get_daily_earned(discord_id: int) -> int:
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT earned FROM coin_daily WHERE discord_id = ? AND date = ?", (discord_id, today))
     row = c.fetchone()
@@ -532,7 +532,7 @@ def get_daily_earned(discord_id: int) -> int:
 
 def add_daily_earned(discord_id: int, amount: int):
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("INSERT INTO coin_daily (discord_id, date, earned) VALUES (?, ?, ?) ON CONFLICT(discord_id, date) DO UPDATE SET earned = earned + ?",
               (discord_id, today, amount, amount))
@@ -543,7 +543,7 @@ def add_daily_earned(discord_id: int, amount: int):
 # --- Vocal daily minutes (streak) ---
 def _add_vocal_daily_minutes(discord_id: int, minutes: float):
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute(
         "INSERT INTO vocal_daily_minutes (discord_id, date, minutes) VALUES (?, ?, ?) "
@@ -571,7 +571,7 @@ async def admin_log(message: str):
 # --- Donation tracking ---
 def get_daily_donated(discord_id: int) -> int:
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT donated FROM don_daily WHERE discord_id = ? AND date = ?", (discord_id, today))
     row = c.fetchone()
@@ -581,7 +581,7 @@ def get_daily_donated(discord_id: int) -> int:
 
 def add_daily_donated(discord_id: int, amount: int):
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("INSERT INTO don_daily (discord_id, date, donated) VALUES (?, ?, ?) ON CONFLICT(discord_id, date) DO UPDATE SET donated = donated + ?",
               (discord_id, today, amount, amount))
@@ -591,7 +591,7 @@ def add_daily_donated(discord_id: int, amount: int):
 
 # --- Role/shop helpers ---
 def get_user_discount(discord_id: int) -> float:
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     now = datetime.now(TIMEZONE).isoformat()
     c.execute("SELECT role_key FROM active_roles WHERE discord_id = ? AND expires_at > ?", (discord_id, now))
@@ -612,7 +612,7 @@ def apply_discount(base_price: int, discord_id: int) -> tuple[int, float]:
 
 
 def has_active_item(discord_id: int, item_type: str) -> bool:
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     now = datetime.now(TIMEZONE).isoformat()
     c.execute("SELECT 1 FROM active_items WHERE discord_id = ? AND item_type = ? AND expires_at > ?",
@@ -624,7 +624,7 @@ def has_active_item(discord_id: int, item_type: str) -> bool:
 
 def add_active_item(discord_id: int, item_type: str, data: str, hours: int):
     expires = (datetime.now(TIMEZONE) + timedelta(hours=hours)).isoformat()
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("INSERT INTO active_items (discord_id, item_type, data, expires_at) VALUES (?, ?, ?, ?)",
               (discord_id, item_type, data, expires))
@@ -715,7 +715,7 @@ async def auto_restore():
                         db_bytes = await att.read()
                         with open("save.db", "wb") as f:
                             f.write(db_bytes)
-                        conn_test = sqlite3.connect("save.db")
+                        conn_test = sqlite3.connect("save.db", timeout=10)
                         conn_test.execute("SELECT count(*) FROM runs")
                         conn_test.close()
                         print("[AUTO-RESTORE] Base restaurée avec succès.")
@@ -829,7 +829,7 @@ async def channel_help_reminder():
     guild = bot.guilds[0] if bot.guilds else None
     if not guild:
         return
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     for channel_id, info in _get_channels_info().items():
         if not channel_id:
@@ -919,7 +919,7 @@ async def daily_streak_check():
     if not guild:
         return
 
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
 
     c.execute("SELECT discord_id, minutes FROM vocal_daily_minutes WHERE date = ?", (yesterday,))
@@ -1057,7 +1057,7 @@ async def weekly_summary():
     today_str = now.strftime("%d/%m")
     week_ago_str = (now - timedelta(days=7)).strftime("%d/%m")
 
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
 
     # Total Flamtons distribués cette semaine
@@ -1161,7 +1161,7 @@ async def _auto_changelog():
     guild = bot.guilds[0] if bot.guilds else None
     if not guild:
         return
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT value FROM bot_meta WHERE key = 'last_changelog_version'")
     row = c.fetchone()
@@ -1195,7 +1195,7 @@ async def _auto_changelog():
 
 async def first_boot_intro():
     """Envoie un message d'intro dans chaque salon dédié — une seule fois, jamais après."""
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT value FROM bot_meta WHERE key='first_boot_done'")
     row = c.fetchone()
@@ -1406,7 +1406,7 @@ async def on_message(message: discord.Message):
 def _get_text_daily(discord_id: int) -> int:
     """Sous-plafond écrit du jour."""
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT earned FROM coin_text_daily WHERE discord_id = ? AND date = ?", (discord_id, today))
     row = c.fetchone()
@@ -1416,7 +1416,7 @@ def _get_text_daily(discord_id: int) -> int:
 
 def _add_text_daily(discord_id: int, amount: int):
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute(
         "INSERT INTO coin_text_daily (discord_id, date, earned) VALUES (?, ?, ?) "
@@ -1429,7 +1429,7 @@ def _add_text_daily(discord_id: int, amount: int):
 
 def _get_solo_daily(discord_id: int) -> int:
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT earned FROM solo_voice_daily WHERE discord_id = ? AND date = ?", (discord_id, today))
     row = c.fetchone()
@@ -1439,7 +1439,7 @@ def _get_solo_daily(discord_id: int) -> int:
 
 def _add_solo_daily(discord_id: int, amount: int):
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute(
         "INSERT INTO solo_voice_daily (discord_id, date, earned) VALUES (?, ?, ?) "
@@ -1452,7 +1452,7 @@ def _add_solo_daily(discord_id: int, amount: int):
 
 def _get_raid_daily_count(discord_id: int) -> int:
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT count FROM raid_daily WHERE discord_id = ? AND date = ?", (discord_id, today))
     row = c.fetchone()
@@ -1462,7 +1462,7 @@ def _get_raid_daily_count(discord_id: int) -> int:
 
 def _add_raid_daily(discord_id: int):
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute(
         "INSERT INTO raid_daily (discord_id, date, count) VALUES (?, ?, 1) "
@@ -1559,7 +1559,7 @@ async def on_thread_create(thread: discord.Thread):
         await msg.add_reaction(RAID_REACTION)
 
 
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("INSERT INTO bot_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = ?",
                   (f"raid_msg_{thread.id}", str(msg.id), str(msg.id)))
@@ -1581,7 +1581,7 @@ async def on_thread_update(before: discord.Thread, after: discord.Thread):
         return
 
     try:
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         meta_key = f"raid_msg_{after.id}"
         c.execute("SELECT value FROM bot_meta WHERE key = ?", (meta_key,))
@@ -1639,7 +1639,7 @@ async def on_thread_update(before: discord.Thread, after: discord.Thread):
             if shop:
                 await shop.send(embed=embed)
 
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("DELETE FROM bot_meta WHERE key = ?", (meta_key,))
         conn.commit()
@@ -1725,7 +1725,7 @@ async def before_vocal_coin_tick():
 @tasks.loop(hours=1)
 async def check_expired_roles():
     now = datetime.now(TIMEZONE).isoformat()
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT discord_id, role_key FROM active_roles WHERE expires_at <= ?", (now,))
     expired = c.fetchall()
@@ -1757,7 +1757,7 @@ async def check_expired_items():
     """Rétablit côté Discord les effets temporaires expirés (rename/avatar/banner) puis purge la DB.
     Piloté par la DB → survit aux redémarrages du bot (contrairement à un asyncio.sleep)."""
     now = datetime.now(TIMEZONE).isoformat()
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT id, discord_id, item_type, data FROM active_items WHERE expires_at <= ?", (now,))
     expired = c.fetchall()
@@ -1787,7 +1787,7 @@ async def check_expired_items():
         except Exception as e:
             print(f"[ITEMS] Erreur expiration item {item_id} ({item_type}): {e}")
         # Purge la ligne une fois traitée
-        conn2 = sqlite3.connect("save.db")
+        conn2 = sqlite3.connect("save.db", timeout=10)
         c2 = conn2.cursor()
         c2.execute("DELETE FROM active_items WHERE id = ?", (item_id,))
         conn2.commit()
@@ -1844,7 +1844,7 @@ async def handle_run(ctx: commands.Context, event_type: str):
 
         # Anti-triche : refuser une capture déjà enregistrée (évite le farm par re-soumission)
         image_hash = hashlib.sha256(image_bytes).hexdigest()
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("SELECT id FROM runs WHERE image_hash = ?", (image_hash,))
         dup = c.fetchone()
@@ -1886,7 +1886,7 @@ async def handle_run(ctx: commands.Context, event_type: str):
             previous_best_times[member.id] = get_previous_best_time(member.id, event_type)
 
         # Sauvegarder en DB
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("""
             INSERT INTO runs (event_type, timestamp, intensite, intensite_rank, temps_seconds, temps_display,
@@ -1941,7 +1941,7 @@ async def handle_run(ctx: commands.Context, event_type: str):
         await msg.edit(content=None, embed=embed)
 
         # Stocker le message_id pour suppression par reply
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("UPDATE runs SET message_id = ? WHERE id = ?", (msg.id, run_id))
         conn.commit()
@@ -2025,7 +2025,7 @@ async def classement(ctx: commands.Context, event_type: str = "songe"):
         await ctx.reply(f"❌ Événement inconnu. Choix : {', '.join(EVENTS.keys())}")
         return
 
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
 
     c.execute("""
@@ -2087,7 +2087,7 @@ async def stats(ctx: commands.Context):
         return
 
     target = ctx.message.mentions[0]
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
 
     # Stats globales
@@ -2153,7 +2153,7 @@ async def historique(ctx: commands.Context):
         return
 
     target = ctx.message.mentions[0]
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
 
     c.execute("""
@@ -2203,7 +2203,7 @@ async def reset(ctx: commands.Context):
 
     if reset_pending.get(ctx.author.id):
         # Deuxième !reset = confirmation
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("DELETE FROM run_players")
         c.execute("DELETE FROM runs")
@@ -2230,7 +2230,7 @@ async def supprun(ctx: commands.Context):
 
     target_msg_id = ref.message_id
 
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
 
     c.execute("SELECT id, intensite, temps_display, resultat, submitted_by FROM runs WHERE message_id = ?", (target_msg_id,))
@@ -2381,7 +2381,7 @@ async def classement_coins(ctx: commands.Context):
     if CASINO_CHANNEL_ID and ctx.channel.id != CASINO_CHANNEL_ID:
         if ctx.channel.id not in ALLOWED_CHANNEL_IDS:
             return
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT discord_id, balance FROM wallets WHERE balance > 0 ORDER BY balance DESC LIMIT 15")
     rows = c.fetchall()
@@ -2836,7 +2836,7 @@ async def buy(ctx: commands.Context, *, args: str = ""):
 
         add_coins(ctx.author.id, -price)
         expires = (datetime.now(TIMEZONE) + timedelta(days=info["days"])).isoformat()
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("INSERT INTO active_roles (discord_id, role_key, expires_at) VALUES (?, ?, ?) ON CONFLICT(discord_id, role_key) DO UPDATE SET expires_at = ?",
                   (ctx.author.id, role_key, expires, expires))
@@ -3202,7 +3202,7 @@ async def entraide(ctx: commands.Context, *, description: str = ""):
         return
 
     # Anti-flood : 1 seul ticket d'entraide ouvert par personne
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT value FROM bot_meta WHERE key LIKE 'entraide_ticket_%'")
     open_tickets = c.fetchall()
@@ -3264,7 +3264,7 @@ async def entraide(ctx: commands.Context, *, description: str = ""):
         await annonce_msg.add_reaction("✅")
 
         # Stocker le lien annonce → ticket dans bot_meta
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("INSERT INTO bot_meta (key, value) VALUES (?, ?)",
                   (f"entraide_ticket_{annonce_msg.id}", f"{ticket.id}|{ctx.author.id}"))
@@ -3287,7 +3287,7 @@ async def prendre(ctx: commands.Context):
         return
 
     # Récupérer le ticket lié
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT value FROM bot_meta WHERE key = ?", (f"entraide_ticket_{ref.message_id}",))
     row = c.fetchone()
@@ -3311,7 +3311,7 @@ async def prendre(ctx: commands.Context):
         return
 
     # Vérifier si déjà pris en charge
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT value FROM bot_meta WHERE key = ?", (f"entraide_helper_{ticket_id}",))
     existing = c.fetchone()
@@ -3346,7 +3346,7 @@ async def prendre(ctx: commands.Context):
         return
 
     # Enregistrer le helper
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("INSERT OR REPLACE INTO bot_meta (key, value) VALUES (?, ?)",
               (f"entraide_helper_{ticket_id}", str(ctx.author.id)))
@@ -3385,7 +3385,7 @@ async def on_raw_reaction_add(payload):
     if ENTRAIDE_CHANNEL_ID and payload.channel_id != ENTRAIDE_CHANNEL_ID:
         return
 
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT value FROM bot_meta WHERE key = ?", (f"entraide_ticket_{payload.message_id}",))
     row = c.fetchone()
@@ -3411,7 +3411,7 @@ async def on_raw_reaction_add(payload):
     if not ticket:
         return
 
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT value FROM bot_meta WHERE key = ?", (f"entraide_helper_{ticket_id}",))
     existing = c.fetchone()
@@ -3474,7 +3474,7 @@ async def fermer(ctx: commands.Context):
 
     # Trouver le helper
     helper_id = None
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT value FROM bot_meta WHERE key = ?", (f"entraide_helper_{ctx.channel.id}",))
     row = c.fetchone()
@@ -3508,7 +3508,7 @@ async def fermer(ctx: commands.Context):
     await ctx.reply("🔒 **Ticket fermé.** Suppression dans 10 secondes...")
 
     # Nettoyage bot_meta
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("DELETE FROM bot_meta WHERE key LIKE ?", (f"entraide_%_{ctx.channel.id}",))
     c.execute("DELETE FROM bot_meta WHERE key LIKE ? AND value LIKE ?",
@@ -3651,7 +3651,7 @@ async def check_event_end_bonus():
         if end_date not in (today, yesterday):
             continue
 
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         meta_key = f"event_bonus_distributed_{event_key}_{end_date}"
         c.execute("SELECT value FROM bot_meta WHERE key = ?", (meta_key,))
@@ -3721,7 +3721,7 @@ async def before_check_event_end_bonus():
 async def streak_cmd(ctx: commands.Context, target: discord.Member = None):
     """!streak [@joueur] — Voir la streak vocale."""
     member = target or ctx.author
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("SELECT current_streak, cycle_start, tiers_claimed FROM vocal_streaks WHERE discord_id = ?", (member.id,))
     row = c.fetchone()
@@ -3771,7 +3771,7 @@ async def profil(ctx: commands.Context, target: discord.Member = None):
     daily = get_daily_earned(target.id)
     now = datetime.now(TIMEZONE).isoformat()
 
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     c.execute("""
         SELECT COUNT(*), SUM(CASE WHEN r.resultat='Victoire' THEN 1 ELSE 0 END)
@@ -3961,7 +3961,7 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
         else:
             description = after_date
 
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute(
             "INSERT INTO guild_events (name, date_start, date_end, description, reward, status, created_by) "
@@ -4001,7 +4001,7 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
         if not rest:
             await ctx.reply('❌ Usage : `!event close "Nom"` ou `!event close #id`')
             return
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         if rest.startswith("#") and rest[1:].isdigit():
             c.execute("UPDATE guild_events SET status = 'closed' WHERE id = ? AND status != 'closed'", (int(rest[1:]),))
@@ -4017,7 +4017,7 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
 
     # --- !event stats [nom] ---
     if sub == "stats":
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         if rest:
             event_name = rest.strip('"')
@@ -4076,7 +4076,7 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
             await ctx.reply(f"❌ Réservé aux **{ADMIN_ROLE}** / administrateurs.")
             return
 
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
         c.execute(
@@ -4141,7 +4141,7 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
         return
 
     # --- !event (sans argument) — liste ---
-    conn = sqlite3.connect("save.db")
+    conn = sqlite3.connect("save.db", timeout=10)
     c = conn.cursor()
     today = datetime.now(TIMEZONE).strftime("%Y-%m-%d")
 
@@ -4167,7 +4167,7 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
             delta = (start.date() - now_paris.date()).days
             speed_rush_lines.append(f"📆 **{edata['name']}** — dans {delta}j ({start.strftime('%d/%m')}) — `!{etype}`")
         elif now_paris.date() <= end.date():
-            sr_conn = sqlite3.connect("save.db")
+            sr_conn = sqlite3.connect("save.db", timeout=10)
             sr_c = sr_conn.cursor()
             sr_c.execute("SELECT COUNT(*) FROM runs WHERE event_type = ?", (etype,))
             nb_runs = sr_c.fetchone()[0]
@@ -4186,7 +4186,7 @@ async def event_cmd(ctx: commands.Context, *, args: str = ""):
     if active:
         lines = []
         for ev in active:
-            c2 = sqlite3.connect("save.db").cursor()
+            c2 = sqlite3.connect("save.db", timeout=10).cursor()
             c2.execute("SELECT COUNT(DISTINCT discord_id) FROM event_participations WHERE event_id = ?", (ev[0],))
             nb = c2.fetchone()[0]
             lines.append(f"🟢 **{ev[1]}** — {ev[3]} {FLAMTON}/participation — {nb} participant{'s' if nb > 1 else ''}")
@@ -4252,7 +4252,7 @@ async def coins_admin(ctx: commands.Context, action: str = "", *, args: str = ""
         await ctx.reply(f"❌ Réservé aux **{ADMIN_ROLE}** / administrateurs.")
         return
     if action == "stats":
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("SELECT COUNT(*), COALESCE(SUM(balance), 0), COALESCE(MAX(balance), 0), COALESCE(AVG(balance), 0) FROM wallets WHERE balance > 0")
         nb, total, maxbal, avg = c.fetchone()
@@ -4308,7 +4308,7 @@ async def coins_admin(ctx: commands.Context, action: str = "", *, args: str = ""
             await confirm_msg.edit(content="⏳ Annulé — pas de confirmation.")
             return
 
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("SELECT COUNT(*), COALESCE(SUM(balance), 0) FROM wallets WHERE balance > 0")
         nb, total = c.fetchone()
@@ -4391,7 +4391,7 @@ async def restore(ctx: commands.Context):
             f.write(db_bytes)
         # Réinitialiser la DB pour appliquer les migrations
         init_db()
-        conn = sqlite3.connect("save.db")
+        conn = sqlite3.connect("save.db", timeout=10)
         c = conn.cursor()
         c.execute("SELECT COUNT(*) FROM runs")
         nb_runs = c.fetchone()[0]

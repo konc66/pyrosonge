@@ -2678,6 +2678,11 @@ async def roulette(ctx: commands.Context, mise_str: str = "", *, choix: str = ""
         await ctx.reply("❌ Choix invalide. Tape `!roulette` pour voir les options.")
         return
 
+    if is_allin and len(bet_parts) > 1:
+        mise = mise // len(bet_parts)
+        if mise < 1:
+            await ctx.reply(f"❌ Solde insuffisant pour répartir sur {len(bet_parts)} paris.")
+            return
     total_mise = mise * len(bet_parts)
     balance = get_balance(ctx.author.id)
     if balance < total_mise:

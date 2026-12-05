@@ -175,7 +175,7 @@ db_lock = asyncio.Lock()
 
 def get_db():
     conn = sqlite3.connect("save.db", timeout=15)
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA journal_mode=DELETE")
     conn.execute("PRAGMA busy_timeout=15000")
     return conn
 
@@ -743,6 +743,9 @@ async def auto_backup(source_channel):
             print("[AUTO-BACKUP] Channel backup introuvable.")
             return
         try:
+            conn_ck = get_db()
+            conn_ck.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn_ck.close()
             old_backups = []
             async for message in target.history(limit=200):
                 if message.author == bot.user and any(att.filename in ("save.db", "songe.db") for att in message.attachments):
